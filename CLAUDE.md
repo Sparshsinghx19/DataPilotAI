@@ -17,9 +17,13 @@ platform (see `docs/saas-architecture.md`) with two capabilities:
 It is not a chatbot wrapper. The LLM *proposes* structured specifications; deterministic
 backend code validates, compiles, and executes them.
 
-Current state: **Milestones 0-2 implemented** (foundation, datasets, Knowledge Assistant; verified against live
-PostgreSQL, Redis, ChromaDB and Ollama). Next: **M2.5 SaaS Foundation** (auth, workspaces,
-isolation, quotas) — mandatory before M3. The code is still single-user until M2.5 lands. Check `docs/implementation-roadmap.md` before assuming
+Current state: **Milestones 0-2 implemented** and **M2.5A/B implemented** (first-party auth,
+personal workspaces, tenant isolation across datasets/documents/vectors/conversations; verified
+against live PostgreSQL, Redis, ChromaDB and Ollama) and **M2.5C implemented** (rate limits,
+workspace quotas, AI usage metering, local/S3 object storage). Services touching tenant data
+take a `WorkspaceContext` (`app/core/context.py`); file I/O goes through
+`app/db/object_storage.py`; LLM calls for a workspace go through `app/services/usage.py::MeteredLLM`.
+Next: M3 (only when asked); P1 items in `docs/saas-architecture.md` remain before launch. Check `docs/implementation-roadmap.md` before assuming
 anything exists.
 
 ## 2. Architecture (summary — details in docs/architecture.md)

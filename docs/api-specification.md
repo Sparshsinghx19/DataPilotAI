@@ -1,7 +1,7 @@
 # DataPilot AI — API Specification
 
-Status: health endpoints (M0), dataset endpoints (M1) and document/knowledge endpoints (M2) are
-**implemented**; everything under "Future modules" is **planned** and may change. Interactive docs: `http://localhost:8000/docs` (disabled when
+Status: health endpoints (M0), dataset endpoints (M1), document/knowledge endpoints (M2) and
+authentication/workspaces (M2.5) are **implemented**; everything under "Future modules" is **planned** and may change. Interactive docs: `http://localhost:8000/docs` (disabled when
 `APP_ENV=production`).
 
 ## 1. Conventions
@@ -18,9 +18,13 @@ Status: health endpoints (M0), dataset endpoints (M1) and document/knowledge end
 | Errors | Uniform error envelope (below) |
 | Request IDs | `X-Request-ID` on every response; a valid caller-supplied value (`[A-Za-z0-9._-]{1,128}`) is reused, otherwise generated |
 | Long-running work | `202 Accepted` + job resource to poll (planning, generation, execution) |
-| CORS | Origins from `CORS_ORIGINS`; methods GET/POST/PUT/PATCH/DELETE/OPTIONS; headers `Authorization`, `Content-Type`, `X-Request-ID`, `X-DataPilot-Client` |
-| Auth | None yet. Planned: bearer token / OIDC before multi-user deployment |
-| CSRF guard | State-changing requests (`POST`/`PUT`/`PATCH`/`DELETE`) under `/documents` and `/knowledge` require `X-DataPilot-Client: web`; otherwise `403 client_header_required`. Enforced in ASGI middleware before the body is parsed |
+| CORS | Origins from `CORS_ORIGINS` (explicit allowlist), **credentials allowed**; methods GET/POST/PUT/PATCH/DELETE/OPTIONS; headers `Content-Type`, `X-Request-ID`, `X-DataPilot-Client`, `X-Workspace-Id` |
+| Auth | Opaque session cookie (`dp_session` in development, `__Host-dp_session` when Secure). Every endpoint except `health/*`, `auth/register`, `auth/login`, `auth/logout` requires it; otherwise `401 unauthenticated`. Browsers send it with `credentials: "include"` |
+| Workspace | Optional `X-Workspace-Id: <uuid>` selects the active workspace (default: the personal one). Membership is checked server-side; a non-member or malformed id gets `404 workspace_not_found`. Writes need role owner/admin/member (`403 forbidden` for viewers) |
+| Tenancy | Every resource belongs to one workspace. Another workspace's resource is reported as **404** (never 403), including by known UUID; lists and counts include only the active workspace. Conversations are private to their creator |
+| CSRF guard | **Every** `POST`/`PUT`/`PATCH`/`DELETE` requires `X-DataPilot-Client: web` (`403 client_header_required`), and a present `Origin` must be allowlisted (`403 origin_not_allowed`). Global ASGI middleware, runs before the body is parsed |
+| Rate limits | Per user, Redis fixed windows: all authenticated APIs (300/min), uploads (30/h, documents + datasets), AI questions (30/min), re-index (20/h); login/register per IP/email. Over the limit: `429 rate_limited` + `Retry-After` (message states the seconds). Redis down: `503 rate_limiter_unavailable` for auth, uploads, AI, re-index and every write; authenticated reads continue and the degradation is logged |
+| Quotas | Per workspace (configurable): datasets, documents, stored bytes, indexed chunks, AI requests/day, AI tokens/month (UTC). Exceeded: `403 quota_exceeded` with `details[0].field` in `datasets_count`, `documents_count`, `storage_bytes`, `ai_requests`, `ai_tokens`. Concurrency: `429 too_many_concurrent_operations` + `Retry-After` (documents processing, AI calls in flight). A document whose chunks would exceed the chunk quota ends `failed` / `chunk_quota_exceeded` |
 
 ## 2. Error envelope
 
@@ -78,6 +82,36 @@ PostgreSQL (`SELECT 1`) and Redis (`PING`) checked concurrently, each bounded by
 `error` is `null`, `"timeout"`, or `"unavailable"`. Underlying exception details are logged
 server-side only.
 
+## 3a. Authentication and account [Implemented M2.5]
+
+`SessionResponse`: `user` (`id`, `email`, `display_name`, `created_at`), `workspaces[]` (`id`,
+`name`, `slug`, `role`, `is_personal`), `default_workspace_id`. Responses that set or return a
+session carry `Cache-Control: no-store`. Passwords: 12-128 characters, not a common password,
+not the email; stored only as argon2id hashes.
+
+| Method and path | Request | Success | Errors |
+|-----------------|---------|---------|--------|
+| `POST /auth/register` | `{email, password, display_name?}` | `201` `SessionResponse` + session cookie; creates a personal workspace (role owner) | 409 `email_taken`; 422 `invalid_email`, `weak_password`, `validation_error`; 429 (5/h per IP); 503 |
+| `POST /auth/login` | `{email, password}` | `200` `SessionResponse` + new session cookie (any presented session is revoked) | 401 `invalid_credentials` (same message for unknown email, wrong password, disabled user; constant-work hashing); 429 (10/15 min per IP, 5/15 min per email); 503 |
+| `POST /auth/logout` | | `204`, session revoked server-side, cookie cleared (no-op without a session) | 403 (CSRF) |
+| `POST /auth/logout-all` | | `204`, every session of the user revoked | 401 |
+| `GET /auth/me` | | `200` `SessionResponse` | 401 |
+| `PATCH /auth/me` | `{display_name}` | `200` `SessionResponse` | 401; 422 |
+| `POST /auth/password` | `{current_password, new_password}` | `204`; all sessions revoked, a fresh cookie issued | 400 `invalid_current_password`; 401; 422 `weak_password`; 429 |
+
+Sessions: 256-bit random token, only its SHA-256 stored (`auth_sessions`); 14-day idle and 30-day
+absolute expiry; revoked, expired, idle or disabled-user sessions get 401.
+
+## 3b. Workspace usage [Implemented M2.5C]
+
+`GET /workspace/usage` (active workspace; any role) → `200` `WorkspaceUsageResponse`:
+`storage_bytes`, `datasets`, `documents`, `indexed_chunks`, `ingestion_in_progress` (each
+`{used, limit}`), `ai` (`requests_today`, `tokens_this_month`, `in_flight` meters;
+`requests_this_month`; `requests_without_token_counts` — calls whose provider reported no
+tokens, which are **not** estimated; `day_resets_at`, `month_resets_at`), upload size limits,
+and `rate_limits[]` (`bucket`, `limit`, `window_seconds`). All values are measured from the
+workspace's rows. Errors: 401; 404 `workspace_not_found`.
+
 ## 4. Documents [Implemented M2]
 
 Model: `DocumentResponse` (`apps/api/app/schemas/knowledge.py`, mirrored in
@@ -86,7 +120,9 @@ Model: `DocumentResponse` (`apps/api/app/schemas/knowledge.py`, mirrored in
 `status` (`DocumentStatus`), `error_code`, `error_stage`, `error_message` (client-safe text for
 `error_code`), `chunk_count`, `embedding_model`, `indexed_at`, `created_at`, `updated_at`.
 Storage keys, file paths and raw exception text are never returned. Writes marked (H) need the
-`X-DataPilot-Client: web` header.
+`X-DataPilot-Client: web` header. All routes are workspace-scoped (M2.5): `409
+document_duplicate` compares only within the active workspace, so an identical file in another
+workspace uploads normally.
 
 | Method and path | Request | Success | Errors |
 |-----------------|---------|---------|--------|

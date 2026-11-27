@@ -1,7 +1,8 @@
 # DataPilot AI — Production SaaS Architecture
 
-Status: **accepted design, not yet implemented** (2026-11-26). It is implemented in **M2.5 — SaaS
-Foundation**, which must be completed before M3.
+Status: **M2.5 implemented 2026-11-27** — A/B (authentication, workspaces, isolation) and C
+(rate limits, quotas, AI metering, object storage); see §12-§13. P1 remains before public
+launch.
 Inputs: [architecture.md](architecture.md), [pipeline-specification.md](pipeline-specification.md),
 [audits/m0-m2-final-audit.md](audits/m0-m2-final-audit.md), and the current source code.
 
@@ -287,3 +288,87 @@ Workspace invites and member management UI · OIDC (Google) and enterprise SSO �
 - [ ] Existing local data survives `0003` → backfill → `0004` → `reindex-all`, and is visible only to the bootstrap owner.
 - [ ] `Settings(app_env="production")` refuses insecure configuration.
 - [ ] `scripts/verify.ps1` and the integration suite pass. The frontend login → upload → ask → cite → logout flow is verified in a browser.
+
+---
+
+## 12. Implementation status (M2.5A/B, 2026-11-27)
+
+**Implemented as designed**: §3 data model (`users`, `workspaces`, `workspace_members`,
+`auth_sessions`, `email_tokens`), sessions (256-bit token, SHA-256 at rest, 14 d idle / 30 d
+absolute, rotation on login and password change, server-side revocation, logout-all), argon2id
+with constant-work unknown-email path and generic login errors, global CSRF + Origin middleware,
+credentialed CORS allowlist, `get_current_session` / `get_workspace` / writer-role dependencies,
+404 for foreign resources, creator-private conversations, §4 columns/composite FKs/per-workspace
+checksum uniqueness/indexes, §5 required `workspace_id` in the `VectorStore` Protocol with Chroma
+filters and PostgreSQL re-validation by workspace, workspace-prefixed storage keys, auth rate
+limits (Redis, fail closed), production settings validator.
+
+**Deviations** (recorded as D30-D32 in architecture.md):
+- Migrations: `0003` creates identity tables; `0004` backfills pre-tenancy rows into a fixed
+  member-less *legacy* workspace and enforces `NOT NULL` in one step. `bootstrap-owner` became
+  `uv run python -m app.cli grant-legacy --email <user> [--role owner]`, run after the owner
+  registers normally; with role owner it also takes over creator-less legacy conversations.
+- Email is stored lower-cased in `VARCHAR(320)` with a unique constraint (no `citext` extension).
+- Sessions are not cached in Redis yet (D32). Route protection in the web app is client-side (D31).
+
+**Operator steps for an existing installation**
+1. Back up: `docker exec datapilot-postgres-1 pg_dump -U datapilot -d datapilot -Fc > backup.dump`.
+2. `cd apps/api && uv run alembic upgrade head`.
+3. Register the owner account in the web app, then `uv run python -m app.cli grant-legacy --email <owner>`.
+4. Stop the API (local Chroma allows a single writer), run `uv run python -m app.cli reindex-all`,
+   start the API again. Until then legacy documents return no retrieval hits (their vectors lack
+   `workspace_id`).
+
+**Not yet implemented** — P1 (before launch): email
+verification and password reset (tables exist), RLS, pgvector, S3, worker ingestion, Dockerfiles/CI/TLS/security headers, backups, account deletion/export.
+
+---
+
+## 13. Implementation status (M2.5C, 2026-11-27)
+
+**Rate limits** (Redis fixed windows, atomic `INCR`+`EXPIRE` pipeline, per user): every
+authenticated request (300/min) in `get_current_session`; uploads 30/h (documents and datasets
+share the bucket); AI questions 30/min; re-index 20/h; login/register unchanged. 429 carries
+`Retry-After`. Outage policy (D35): auth, uploads, AI, re-index and all writes fail closed
+(503); authenticated reads continue with a warning log per request. Client IPs (D37):
+`TRUSTED_PROXIES` CIDRs; right-most untrusted `X-Forwarded-For` hop; `0.0.0.0/0` rejected.
+
+**Quotas** (configurable, per workspace; D33). Measured from authoritative rows; admission under
+a workspace row lock held until the new row commits:
+
+| Resource | Check | Response |
+|----------|-------|----------|
+| Datasets / documents count | pre-check + locked re-check at insert | 403 `quota_exceeded` |
+| Stored bytes | pre-check caps the upload stream at the remaining bytes; locked re-check | 403 `quota_exceeded` (`storage_bytes`) |
+| Per-file size | streaming cap (`DATASET_MAX_BYTES`, `DOCUMENT_MAX_BYTES`) | 413 `file_too_large` |
+| Indexed chunks | locked check at index time, after the document's old chunks are removed | document `failed` / `chunk_quota_exceeded`, nothing partial |
+| Concurrent ingestion | locked check at upload and re-index | 429 `too_many_concurrent_operations` |
+| AI requests/day, tokens/month, concurrent AI calls | locked reservation before the provider call | 403 `quota_exceeded` / 429 |
+
+Deletion releases storage, counts and chunks immediately (no counters to repair). Failed
+uploads leave nothing stored (spool file removed; stored object deleted if the database insert
+fails). Known bound: the token quota reserves `LLM_MAX_TOKENS` per in-flight call; prompt tokens
+are only known afterwards, so the month can exceed the cap by at most the prompt tokens of the
+calls in flight (≤ `QUOTA_MAX_CONCURRENT_AI` prompts).
+
+**AI metering** (D34): `llm_usage_events` rows (`workspace_id`, `user_id`, `operation`,
+`provider`, `model`, `status` pending/succeeded/failed/abandoned, `error_code`, `prompt_tokens`,
+`completion_tokens`, `token_source` reported/estimated/unavailable, `reserved_tokens`,
+`duration_ms`, timestamps). Reuse in M3: wrap the provider with
+`MeteredLLM(llm, UsageMeter(sessions, settings), ctx, operation="pipeline_planning")`.
+`estimated` is reserved for future use and never counted as usage. No cost is computed.
+
+**Storage** (D36): `STORAGE_BACKEND=local|s3`. S3 objects are private (no ACLs), SSE `AES256` by
+default, optional key prefix; keys `ws/{workspace}/documents/<hex>/original.<ext>` and
+`ws/{workspace}/datasets/<id>/<name>.csv`. Keys and bucket names never appear in responses or
+error messages. Existing local files and legacy keys keep working.
+
+**Production setup still required for S3**: a private bucket with public access blocked,
+default encryption, versioning; a lifecycle rule that aborts incomplete multipart uploads (1
+day) and, because the startup orphan sweep only runs on local storage, a periodic job (P1) or
+manual check for objects without a database row; credentials scoped to
+`s3:GetObject/PutObject/DeleteObject/ListBucket` on that bucket only.
+
+**Not verified**: a real cloud bucket (no credentials in this environment). The adapter is
+verified against moto: round trip, SSE, content type, private ACL, missing objects,
+unavailable bucket, temp-file cleanup and the full document/dataset API flow.

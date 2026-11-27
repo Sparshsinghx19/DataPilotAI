@@ -8,7 +8,7 @@ change that moves a milestone.
 | M0 Foundation and architecture | **Done** | — |
 | M1 Dataset management | **Done** (unit, UI and live PostgreSQL verified) | M0 |
 | M2 Enterprise Knowledge Assistant | **Implemented** — live LLM citations and PostgreSQL verified | M0 (M1 storage patterns) |
-| M2.5 SaaS Foundation (auth, workspaces, isolation, quotas) | Not started — **mandatory before M3** | M2 |
+| M2.5 SaaS Foundation (auth, workspaces, isolation, quotas) | **Done** — A/B (auth, workspaces, isolation) and C (rate limits, quotas, AI metering, object storage) implemented and verified. P1 items remain before public launch | M2 |
 | M3 Autonomous pipeline planning | Not started | M1, M2, **M2.5** |
 | M4 Code generation | Not started | M3 |
 | M5 Pipeline validation | Not started | M3, M4 |
@@ -134,6 +134,48 @@ pgvector, S3 storage, ingestion in RQ worker with killable PDF subprocess, Docke
 security headers, Sentry, backups + restore drill, account deletion/export, production deploy.
 
 P2 (later): invites/member UI, OIDC/SSO, MFA, billing, audit log.
+
+### M2.5A/B status (2026-11-27) — implemented and verified
+
+Done: settings + production validator · identity schema (`0003`) and tenancy enforcement with
+legacy backfill (`0004`, decision D30) · `grant-legacy` and `reindex-all` CLI · auth API
+(register/login/logout/logout-all/me/profile/password; argon2id; hashed opaque sessions; generic
+login errors; constant-work unknown-email path) · global CSRF/Origin middleware + credentialed
+CORS · auth rate limits on Redis (fail closed) · workspace dependencies and RBAC on every
+dataset, document, knowledge and conversation route/service (404 cross-tenant) · tenant-scoped
+`VectorStore` (Chroma `workspace_id` metadata + filters) and PostgreSQL re-validation by
+workspace · workspace-prefixed storage keys (`ws/{id}/…`); dataset storage now honours
+`STORAGE_DIR` · frontend login/register/account pages, auth gate, user menu with workspace
+switcher, credentialed client · cross-tenant negative matrix.
+
+Verification: 385 API unit tests + 25 web tests; migration upgrade/downgrade/re-upgrade on a
+restored copy of the dev database (row counts preserved, composite FKs and per-workspace unique
+enforced, `alembic check` no drift); live two-user run against PostgreSQL, Redis, ChromaDB,
+sentence-transformers and Ollama (37/37), legacy-grant run (15/15); browser login → upload →
+ask → cite → sign-out flow.
+
+Operator step on existing installs: `grant-legacy` then `reindex-all` (API stopped).
+
+### M2.5C status (2026-11-27) — implemented and verified
+
+Done: per-user Redis rate limits for all authenticated APIs, uploads, AI questions and
+re-indexing (D35 outage policy) · trusted-proxy client IPs (D37) · workspace quotas for dataset
+and document counts, stored bytes, per-file size, indexed chunks, AI requests/day, AI
+tokens/month, concurrent AI calls and concurrent ingestion, admitted under a workspace row lock
+(D33) · `llm_usage_events` (migration `0005`) and `MeteredLLM` metering with reported /
+unavailable token sources (D34) · `ObjectStorage` with local and S3 backends shared by documents
+and datasets; dataset service free of FastAPI types (D36) · production validator for S3,
+placeholder secrets and https endpoints · `GET /workspace/usage` and the Account → Workspace
+usage section · session caching reviewed and rejected (D32).
+
+Verification: 435 API unit tests (quotas, metering, rate limits incl. expiry and Redis outage,
+proxy parsing, settings, S3 adapter and a full API flow on moto S3); 4 PostgreSQL/Redis
+integration tests (concurrent reservations; negative control without the lock over-admits
+12/12); live run against PostgreSQL, Redis, ChromaDB and Ollama (15/15, Ollama-reported tokens
+recorded exactly); 28 web tests; headless-browser regression (17/17).
+
+Not verified: a real cloud bucket (no credentials available) — the S3 adapter is verified
+against moto only.
 
 Acceptance: see saas-architecture.md §11 (401 on non-public endpoints; cross-tenant matrix
 passes; no cross-tenant dedupe 409; vector queries require `workspace_id`; CSRF on all unsafe

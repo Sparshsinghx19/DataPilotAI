@@ -103,6 +103,14 @@ flowchart LR
 | D27 | Production vectors move to pgvector behind the existing Protocol; Chroma remains for development | Local Chroma is single-writer (blocks replicas and workers); pgvector gives transactional consistency, SQL tenancy, RLS and one fewer service | P1 |
 | D28 | `ObjectStorage` Protocol (local / S3-compatible) with server-generated `ws/{workspace_id}/…` keys; ingestion moves to the RQ worker | Replicas need shared storage; CPU-bound embedding and unkillable PDF parsing must leave the API process | M2.5 seam / P1 |
 | D29 | Global CSRF + Origin middleware for unsafe methods (replaces per-route opt-in); Redis rate limits and per-workspace quotas | Cookie sessions make CSRF real (`POST /datasets` was unguarded); LLM spend and ingestion must be bounded per tenant | M2.5 |
+| D30 | Pre-tenancy rows are backfilled by migration `0004` into a fixed, **member-less** legacy workspace (`00000000-0000-4000-8000-00000000a11c`) and `NOT NULL` is enforced in the same migration; an operator grants access with `app.cli grant-legacy` | Replaces the planned "0003 → manual backfill → 0004 refuses on nulls" sequence: `alembic upgrade head` never fails half-way, no data is invisible-but-ownerless by accident, and legacy data is exposed to nobody until explicitly authorised | M2.5 |
+| D31 | Frontend route protection is a client-side `AuthGate` over `GET /auth/me`; no Next.js proxy/middleware | The session cookie is host-only on the API origin (`__Host-`), so the web server cannot read it; the gate is UX only, every request is authorised by the API | M2.5 |
+| D32 | Session lookups hit PostgreSQL on each request (no Redis cache yet); `last_seen_at` is written at most every 5 minutes | One indexed lookup per request is cheap at current scale; a cache adds an invalidation path. Revisit with measured load. Re-reviewed in M2.5C: still no cache — revocation must be immediate and PostgreSQL stays authoritative | M2.5 |
+| D33 | Quotas are **measured** from authoritative rows (no counters) and admitted under `SELECT … FOR UPDATE` on the workspace row, held until the new row commits | Deletes, failures and re-indexing can never desynchronise usage; concurrent requests serialise per workspace only. Verified on PostgreSQL: 12 concurrent uploads against a limit of 3 admit exactly 3 (12 without the lock) | M2.5C |
+| D34 | AI metering via a `MeteredLLM` decorator over `LLMProvider` and `llm_usage_events`: a `pending` reservation (holds `LLM_MAX_TOKENS` against the monthly quota and a concurrency slot) is committed before the provider call and completed with provider-reported tokens or `unavailable`; stale reservations expire after the longest possible call | Reusable by M3 (any operation name); quota decisions are atomic; usage is never invented. Cost is not computed (no trustworthy price source) | M2.5C |
+| D35 | Rate-limit outage policy: auth, uploads, AI, re-index and all state-changing requests fail closed (503); authenticated reads degrade open with a warning log | Never silently unlimited for anything expensive or mutating; a Redis blip does not take browsing down | M2.5C |
+| D36 | `ObjectStorage` Protocol with `LocalObjectStorage` and `S3ObjectStorage` (boto3, private bucket, SSE, prefix); uploads spool to a bounded temp file, then `put_file`; readers use `open_local`; dataset service takes an async byte iterator (no FastAPI types) | One seam for documents and datasets; S3/R2/MinIO via configuration; memory-bounded. Orphan sweep runs only for local storage — shared buckets need a lifecycle rule | M2.5C |
+| D37 | Client IP for limits: `X-Forwarded-For` honoured only when the socket peer is in `TRUSTED_PROXIES`, taking the right-most untrusted hop; uvicorn `--proxy-headers` is not used | Spoofed headers from clients cannot choose a rate-limit identity | M2.5C |
 
 ## 3. Frontend ↔ backend communication
 
@@ -111,7 +119,14 @@ flowchart LR
   and throws a typed `ApiError` (`code`, `status`, `requestId`, `details`).
 - API versioning by path prefix: `/api/v1`. Every response carries `X-Request-ID`
   (exposed via CORS) — show it in error UIs for support.
-- CORS: explicit origins from `CORS_ORIGINS`; credentials disabled until auth exists.
+- CORS: explicit origins from `CORS_ORIGINS`, credentials allowed (session cookie). The client
+  sends `credentials: "include"`, `X-DataPilot-Client: web` on unsafe methods and
+  `X-Workspace-Id` for the selected workspace (`src/lib/api/session.ts`). A `401
+  unauthenticated` response ends the client session and redirects to `/login?next=…`.
+- Auth (M2.5): `AuthProvider` loads `GET /auth/me`; `AuthGate` renders `/login` and `/register`
+  without the shell and redirects every other route when there is no session. Authorization is
+  enforced only by the API (`get_current_session` → `get_workspace` → services taking
+  `WorkspaceContext`); see [saas-architecture.md](saas-architecture.md).
 - **[Planned]** Long-running AI work (planning, generation) runs as async jobs with status
   polling or Server-Sent Events; RAG answers stream via SSE.
 
