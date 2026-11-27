@@ -26,6 +26,7 @@ from app.models.knowledge import DocumentChunk, KnowledgeDocument
 from tests.knowledge.eval_corpus import (
     DATA_DICTIONARY,
     ETL_RUNBOOK,
+    EVAL_WORKSPACE_ID,
     SQL_GUIDELINES,
     VALIDATION_POLICY,
     add_document,
@@ -82,6 +83,7 @@ def test_retrieve_ranks_and_builds_canonical_sources() -> None:
         for key, record in list(store.records.items()):
             store.records[key] = type(record)(
                 vector_id=record.vector_id,
+                workspace_id=record.workspace_id,
                 document_id=record.document_id,
                 chunk_id=record.chunk_id,
                 embedding=record.embedding,
@@ -89,7 +91,9 @@ def test_retrieve_ranks_and_builds_canonical_sources() -> None:
             )
         retriever = make_retriever(emb, store)
         async with factory() as session:
-            result = await retriever.retrieve(session, f"  {EMAIL_Q}  ")
+            result = await retriever.retrieve(
+                session, f"  {EMAIL_Q}  ", workspace_id=EVAL_WORKSPACE_ID
+            )
         assert result.query == EMAIL_Q
         assert [s.source_id for s in result.sources] == ["S1", "S2", "S3", "S4", "S5"]
         top = result.sources[0]
@@ -116,7 +120,9 @@ def test_markdown_section_path_is_tuple() -> None:
     async def scenario(factory, emb, store, docs) -> None:  # type: ignore[no-untyped-def]
         retriever = make_retriever(emb, store, default_top_k=1)
         async with factory() as session:
-            result = await retriever.retrieve(session, "Which columns need an index?")
+            result = await retriever.retrieve(
+                session, "Which columns need an index?", workspace_id=EVAL_WORKSPACE_ID
+            )
         assert result.sources[0].section_path == (
             "SQL Development Guidelines",
             "Performance",
@@ -132,7 +138,9 @@ def test_document_filter_excludes_other_documents() -> None:
         retriever = make_retriever(emb, store)
         wanted = docs[ETL_RUNBOOK.name].id
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q, document_ids=[wanted])
+            result = await retriever.retrieve(
+                session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID, document_ids=[wanted]
+            )
         assert result.sources
         assert {s.document_id for s in result.sources} == {wanted}
 
@@ -143,9 +151,13 @@ class IgnoresFilterStore(InMemoryVectorStore):
     """A misbehaving store that ignores the document filter."""
 
     def query(
-        self, embedding: Sequence[float], top_k: int, document_ids: Sequence[str] | None = None
+        self,
+        workspace_id: str,
+        embedding: Sequence[float],
+        top_k: int,
+        document_ids: Sequence[str] | None = None,
     ) -> list[VectorHit]:
-        return super().query(embedding, top_k, None)
+        return super().query(workspace_id, embedding, top_k, None)
 
 
 def test_document_filter_enforced_again_in_postgres() -> None:
@@ -155,7 +167,9 @@ def test_document_filter_enforced_again_in_postgres() -> None:
         retriever = make_retriever(emb, leaky)
         wanted = docs[SQL_GUIDELINES.name].id
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q, document_ids=[wanted])
+            result = await retriever.retrieve(
+                session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID, document_ids=[wanted]
+            )
         assert {s.document_id for s in result.sources} == {wanted}
         assert result.diagnostics.discarded_stale > 0
 
@@ -167,7 +181,9 @@ def test_empty_document_ids_returns_empty_without_search() -> None:
         store.fail_on_query = True  # would raise if searched
         retriever = make_retriever(emb, store)
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q, document_ids=[])
+            result = await retriever.retrieve(
+                session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID, document_ids=[]
+            )
         assert result.sources == []
         assert result.diagnostics.candidates == 0
         assert emb.query_calls == 0
@@ -187,7 +203,7 @@ def test_stale_vector_for_deleted_chunk_is_discarded() -> None:
             await session.commit()
         retriever = make_retriever(emb, store, default_top_k=3)
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q)
+            result = await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert result.diagnostics.discarded_stale >= 1
         assert all(s.content != VALIDATION_POLICY.chunks[1].content for s in result.sources)
 
@@ -206,7 +222,7 @@ def test_document_not_indexed_is_discarded() -> None:
             await session.commit()
         retriever = make_retriever(emb, store)
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q)
+            result = await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert doc.id not in {s.document_id for s in result.sources}
         assert result.diagnostics.discarded_stale == len(VALIDATION_POLICY.chunks)
 
@@ -226,7 +242,9 @@ def test_embedding_model_mismatch_is_discarded() -> None:
         retriever = make_retriever(emb, store)
         async with factory() as session:
             result = await retriever.retrieve(
-                session, "What are the allowed transaction status values?"
+                session,
+                "What are the allowed transaction status values?",
+                workspace_id=EVAL_WORKSPACE_ID,
             )
         assert doc.id not in {s.document_id for s in result.sources}
         assert result.diagnostics.discarded_stale >= 1
@@ -246,7 +264,7 @@ def test_vector_id_mismatch_is_discarded() -> None:
             await session.commit()
         retriever = make_retriever(emb, store, default_top_k=1)
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q)
+            result = await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert result.sources[0].page_number != 2
         assert result.diagnostics.discarded_stale == 1
 
@@ -258,6 +276,7 @@ def test_unknown_or_malformed_chunk_ids_are_stale() -> None:
         orphan = next(iter(store.records.values()))
         store.records["not-a-uuid"] = type(orphan)(
             vector_id="not-a-uuid",
+            workspace_id=orphan.workspace_id,
             document_id=orphan.document_id,
             chunk_id="not-a-uuid",
             embedding=emb.embed_query(EMAIL_Q),
@@ -265,7 +284,7 @@ def test_unknown_or_malformed_chunk_ids_are_stale() -> None:
         )
         retriever = make_retriever(emb, store)
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q)
+            result = await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert result.diagnostics.discarded_stale == 1
         assert result.diagnostics.returned == 5
 
@@ -276,12 +295,12 @@ def test_low_similarity_hits_are_discarded() -> None:
     async def scenario(factory, emb, store, docs) -> None:  # type: ignore[no-untyped-def]
         retriever = make_retriever(emb, store, min_similarity=0.5)
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q)
+            result = await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert all(s.similarity >= 0.5 for s in result.sources)
         assert result.diagnostics.discarded_low_similarity >= 1
         strict = make_retriever(emb, store, min_similarity=0.99)
         async with factory() as session:
-            none = await strict.retrieve(session, EMAIL_Q)
+            none = await strict.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert none.sources == []
         assert none.diagnostics.discarded_low_similarity == none.diagnostics.candidates
 
@@ -293,7 +312,7 @@ def test_context_budget_limits_sources() -> None:
         budget = len(VALIDATION_POLICY.chunks[1].content) + 10
         retriever = make_retriever(emb, store, max_context_chars=budget)
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q)
+            result = await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         total = sum(len(s.content) for s in result.sources)
         assert total <= budget
         assert result.diagnostics.discarded_context_budget >= 1
@@ -309,7 +328,7 @@ def test_first_source_truncated_when_alone_exceeds_budget() -> None:
     async def scenario(factory, emb, store, docs) -> None:  # type: ignore[no-untyped-def]
         retriever = make_retriever(emb, store, max_context_chars=40)
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q)
+            result = await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert len(result.sources) == 1
         assert result.sources[0].content == VALIDATION_POLICY.chunks[1].content[:40]
         assert result.diagnostics.discarded_context_budget == 4
@@ -321,8 +340,12 @@ def test_top_k_is_clamped() -> None:
     async def scenario(factory, emb, store, docs) -> None:  # type: ignore[no-untyped-def]
         retriever = make_retriever(emb, store, max_top_k=7)
         async with factory() as session:
-            high = await retriever.retrieve(session, EMAIL_Q, top_k=100)
-            low = await retriever.retrieve(session, EMAIL_Q, top_k=0)
+            high = await retriever.retrieve(
+                session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID, top_k=100
+            )
+            low = await retriever.retrieve(
+                session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID, top_k=0
+            )
         assert high.diagnostics.top_k == 7
         assert len(high.sources) == 7
         assert low.diagnostics.top_k == 1
@@ -336,7 +359,11 @@ def test_candidate_request_is_capped() -> None:
 
     class Recording(InMemoryVectorStore):
         def query(
-            self, embedding: Sequence[float], top_k: int, document_ids: Sequence[str] | None = None
+            self,
+            workspace_id: str,
+            embedding: Sequence[float],
+            top_k: int,
+            document_ids: Sequence[str] | None = None,
         ) -> list[VectorHit]:
             seen.append(top_k)
             return []
@@ -344,7 +371,9 @@ def test_candidate_request_is_capped() -> None:
     async def scenario(factory, emb, store, docs) -> None:  # type: ignore[no-untyped-def]
         retriever = make_retriever(emb, Recording(), oversample=20)
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q, top_k=10)
+            result = await retriever.retrieve(
+                session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID, top_k=10
+            )
         assert seen == [50]
         assert result.sources == []
 
@@ -360,7 +389,7 @@ def test_invalid_questions_rejected(question: str, code: str) -> None:
         retriever = make_retriever(emb, store)
         async with factory() as session:
             with pytest.raises(KnowledgeError) as info:
-                await retriever.retrieve(session, question)
+                await retriever.retrieve(session, question, workspace_id=EVAL_WORKSPACE_ID)
         assert info.value.code == code
         assert emb.query_calls == 0
 
@@ -373,7 +402,7 @@ def test_vector_store_error_propagates() -> None:
         retriever = make_retriever(emb, store)
         async with factory() as session:
             with pytest.raises(VectorStoreError) as info:
-                await retriever.retrieve(session, EMAIL_Q)
+                await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert info.value.code == "vector_store_unavailable"
 
     run_scenario(scenario)
@@ -382,7 +411,11 @@ def test_vector_store_error_propagates() -> None:
 def test_unexpected_vector_store_exception_is_wrapped() -> None:
     class Broken(InMemoryVectorStore):
         def query(
-            self, embedding: Sequence[float], top_k: int, document_ids: Sequence[str] | None = None
+            self,
+            workspace_id: str,
+            embedding: Sequence[float],
+            top_k: int,
+            document_ids: Sequence[str] | None = None,
         ) -> list[VectorHit]:
             raise RuntimeError("chroma exploded at /secret/path")
 
@@ -390,7 +423,7 @@ def test_unexpected_vector_store_exception_is_wrapped() -> None:
         retriever = make_retriever(emb, Broken())
         async with factory() as session:
             with pytest.raises(VectorStoreError) as info:
-                await retriever.retrieve(session, EMAIL_Q)
+                await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert info.value.code == "vector_store_error"
         assert "secret" not in info.value.message
 
@@ -406,7 +439,7 @@ def test_embedding_failure_is_wrapped() -> None:
         retriever = make_retriever(BrokenEmbeddings(), store)
         async with factory() as session:
             with pytest.raises(EmbeddingError) as info:
-                await retriever.retrieve(session, EMAIL_Q)
+                await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert info.value.code == "embedding_failed"
 
     run_scenario(scenario)
@@ -419,7 +452,7 @@ def test_logs_never_contain_question_or_content(caplog: pytest.LogCaptureFixture
         retriever = make_retriever(emb, store)
         with caplog.at_level(logging.DEBUG, logger="app.knowledge.retrieval"):
             async with factory() as session:
-                result = await retriever.retrieve(session, secret_q)
+                result = await retriever.retrieve(session, secret_q, workspace_id=EVAL_WORKSPACE_ID)
         assert result.sources
         records = [r for r in caplog.records if r.name == "app.knowledge.retrieval"]
         assert records
@@ -436,7 +469,7 @@ def test_added_document_with_other_status_is_ignored() -> None:
             pending = await add_document(session, emb, store, VALIDATION_POLICY, status="indexing")
         retriever = make_retriever(emb, store, default_top_k=10)
         async with factory() as session:
-            result = await retriever.retrieve(session, EMAIL_Q)
+            result = await retriever.retrieve(session, EMAIL_Q, workspace_id=EVAL_WORKSPACE_ID)
         assert pending.id not in {s.document_id for s in result.sources}
 
     run_scenario(scenario)

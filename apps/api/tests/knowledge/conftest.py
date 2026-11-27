@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,14 @@ from app.core.config import Settings
 from app.db.base import Base
 from app.knowledge.runtime import KnowledgeRuntime, build_knowledge_runtime
 from app.main import create_app
+from tests.auth_helpers import (
+    DEFAULT_EMAIL,
+    DEFAULT_WORKSPACE_ID,
+    SECOND_PASSWORD,
+    login,
+    register,
+    seed_identity,
+)
 from tests.conftest import make_settings
 from tests.knowledge.fakes import HashingEmbeddings, InMemoryVectorStore, ScriptedLLM
 
@@ -33,10 +41,44 @@ class Harness:
     vectors: InMemoryVectorStore
     embeddings: HashingEmbeddings
     runtime_box: dict[str, KnowledgeRuntime]
+    tokens: dict[str, str] = field(default_factory=dict)
+    identities: dict[str, Any] = field(default_factory=dict)
 
     @property
     def runtime(self) -> KnowledgeRuntime:
         return self.runtime_box["runtime"]
+
+    @property
+    def documents_dir(self) -> Path:
+        """Where the default workspace's uploads are stored."""
+        return self.settings.storage_dir / "ws" / self.workspace_id / "documents"
+
+    @property
+    def workspace_id(self) -> str:
+        """Default (seeded) user's workspace."""
+        return str(DEFAULT_WORKSPACE_ID)
+
+    def start(self) -> None:
+        self.identities[DEFAULT_EMAIL] = login(self.client)
+        self.tokens[DEFAULT_EMAIL] = self._cookie()
+
+    def _cookie(self) -> str:
+        token = self.client.cookies.get(self.settings.session_cookie_name)
+        assert token
+        return token
+
+    def as_user(self, email: str = DEFAULT_EMAIL, password: str = SECOND_PASSWORD) -> Any:
+        """Switch the client to ``email`` (registering it on first use). Returns /auth data."""
+        self.client.cookies.clear()
+        if email not in self.tokens:
+            self.identities[email] = register(self.client, email, password)
+            self.tokens[email] = self._cookie()
+        else:
+            self.client.cookies.set(self.settings.session_cookie_name, self.tokens[email])
+        return self.identities[email]
+
+    def anonymous(self) -> None:
+        self.client.cookies.clear()
 
     def run(self, coro: Any) -> Any:
         """Run a coroutine on the app's event loop (the aiosqlite connection lives there)."""
@@ -62,6 +104,7 @@ def make_sqlite_engine() -> AsyncEngine:
     async def _create() -> None:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+        await seed_identity(engine)
 
     asyncio.run(_create())
     return engine
@@ -100,7 +143,9 @@ def build_harness(settings: Settings, *, llm: ScriptedLLM | None = None) -> Iter
 
     app = create_app(settings, engine_factory=lambda _: engine, knowledge_factory=factory)
     with TestClient(app, headers=CLIENT_HEADERS) as client:
-        yield Harness(client, settings, engine, scripted, vectors, embeddings, box)
+        harness = Harness(client, settings, engine, scripted, vectors, embeddings, box)
+        harness.start()
+        yield harness
 
 
 @pytest.fixture

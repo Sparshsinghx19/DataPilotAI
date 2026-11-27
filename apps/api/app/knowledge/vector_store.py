@@ -31,7 +31,13 @@ import chromadb.config
 from chromadb.api import ClientAPI
 from chromadb.api.models.Collection import Collection
 
-from app.knowledge.types import VectorHit, VectorMetadata, VectorRecord, VectorStoreError
+from app.knowledge.types import (
+    VectorHit,
+    VectorMetadata,
+    VectorRecord,
+    VectorStoreError,
+    require_workspace_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +53,15 @@ def _clean_metadata(record: VectorRecord) -> dict[str, str | int | float | bool]
         for key, value in record.metadata.items()
         if isinstance(value, str | int | float | bool)
     }
+    metadata["workspace_id"] = require_workspace_id(record.workspace_id)
     metadata["document_id"] = record.document_id
     metadata["chunk_id"] = record.chunk_id
     return metadata
+
+
+def _scoped(workspace_id: str, document_filter: dict[str, Any] | None = None) -> dict[str, Any]:
+    scope: dict[str, Any] = {"workspace_id": require_workspace_id(workspace_id)}
+    return scope if document_filter is None else {"$and": [scope, document_filter]}
 
 
 class ChromaVectorStore:
@@ -149,16 +161,23 @@ class ChromaVectorStore:
         self._run("upsert", write)
 
     def query(
-        self, embedding: Sequence[float], top_k: int, document_ids: Sequence[str] | None = None
+        self,
+        workspace_id: str,
+        embedding: Sequence[float],
+        top_k: int,
+        document_ids: Sequence[str] | None = None,
     ) -> list[VectorHit]:
+        where = _scoped(workspace_id)
         if top_k <= 0:
             return []
-        where: dict[str, Any] | None = None
         if document_ids is not None:
             ids = list(dict.fromkeys(document_ids))
             if not ids:
                 return []
-            where = {"document_id": ids[0]} if len(ids) == 1 else {"document_id": {"$in": ids}}
+            where = _scoped(
+                workspace_id,
+                {"document_id": ids[0]} if len(ids) == 1 else {"document_id": {"$in": ids}},
+            )
 
         def search(collection: Collection) -> list[VectorHit]:
             if collection.count() == 0:
@@ -195,18 +214,24 @@ class ChromaVectorStore:
 
         return self._run("query", search)
 
-    def delete_document(self, document_id: str) -> None:
-        self._run(
-            "delete_document",
-            lambda collection: collection.delete(where={"document_id": document_id}),
-        )
+    def delete_document(self, workspace_id: str, document_id: str) -> None:
+        where = _scoped(workspace_id, {"document_id": document_id})
+        self._run("delete_document", lambda collection: collection.delete(where=where))
 
-    def count_document(self, document_id: str) -> int:
+    def _count_where(self, operation: str, where: dict[str, Any]) -> int:
         def count_ids(collection: Collection) -> int:
-            result = collection.get(where={"document_id": document_id}, include=[])
+            result = collection.get(where=where, include=[])
             return len(result.get("ids") or [])
 
-        return self._run("count_document", count_ids)
+        return self._run(operation, count_ids)
+
+    def count_document(self, workspace_id: str, document_id: str) -> int:
+        return self._count_where(
+            "count_document", _scoped(workspace_id, {"document_id": document_id})
+        )
+
+    def count_workspace(self, workspace_id: str) -> int:
+        return self._count_where("count_workspace", _scoped(workspace_id))
 
     def count(self) -> int:
         return self._run("count", lambda collection: int(collection.count()))

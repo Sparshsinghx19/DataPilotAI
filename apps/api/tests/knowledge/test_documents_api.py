@@ -52,7 +52,7 @@ def test_markdown_upload_is_indexed_end_to_end(harness: Harness) -> None:
 
     chunks = harness.run(_chunks(harness, document_id))
     assert len(chunks) == body["chunk_count"]
-    assert harness.vectors.count_document(str(document_id)) == len(chunks)
+    assert harness.vectors.count_document(harness.workspace_id, str(document_id)) == len(chunks)
     assert {tuple(c.section_path or []) for c in chunks} >= {
         ("Data Engineering Standards", "Validation")
     }
@@ -102,7 +102,7 @@ def test_unsupported_and_spoofed_files_are_rejected(harness: Harness) -> None:
     assert spoofed.status_code == 400
     assert spoofed.json()["error"]["code"] == "file_type_mismatch"
     # Nothing left behind on disk.
-    documents_dir = harness.settings.storage_dir / "documents"
+    documents_dir = harness.documents_dir
     assert not documents_dir.exists() or not any(documents_dir.iterdir())
 
 
@@ -127,7 +127,7 @@ def test_filename_is_sanitised_and_storage_key_is_generated(harness: Harness) ->
     body = harness.upload("../../etc/evil name.md", b"# Title\n\nSafe content here.").json()
 
     assert body["original_filename"] == "evil name.md"
-    stored = list((harness.settings.storage_dir / "documents").rglob("*"))
+    stored = list((harness.documents_dir).rglob("*"))
     assert all("evil" not in p.name for p in stored)
 
 
@@ -184,10 +184,10 @@ def test_delete_removes_rows_vectors_and_file(harness: Harness) -> None:
 
     assert response.status_code == 204
     assert harness.client.get(f"/api/v1/documents/{document_id}").status_code == 404
-    assert harness.vectors.count_document(document_id) == 0
-    assert harness.vectors.count_document(other["id"]) == other["chunk_count"]
+    assert harness.vectors.count_document(harness.workspace_id, document_id) == 0
+    assert harness.vectors.count_document(harness.workspace_id, other["id"]) == other["chunk_count"]
     assert harness.run(_chunks(harness, UUID(document_id))) == []
-    assert len(list((harness.settings.storage_dir / "documents").iterdir())) == 1
+    assert len(list((harness.documents_dir).iterdir())) == 1
     assert harness.client.delete(f"/api/v1/documents/{document_id}").status_code == 404
 
 

@@ -49,7 +49,7 @@ def test_unknown_route_returns_not_found_envelope(test_client: TestClient) -> No
 
 
 def test_method_not_allowed_uses_envelope(test_client: TestClient) -> None:
-    response = test_client.post("/api/v1/health/live")
+    response = test_client.post("/api/v1/health/live", headers={"X-DataPilot-Client": "web"})
 
     assert response.status_code == 405
     assert response.json()["error"]["code"] == "method_not_allowed"

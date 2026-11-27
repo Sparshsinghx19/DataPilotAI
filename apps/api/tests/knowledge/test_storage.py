@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
@@ -13,6 +14,8 @@ from app.knowledge.storage import DocumentStorage, extension_for, sanitize_displ
 from app.knowledge.types import StorageError, StoredFile
 
 PDF_BYTES = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n"
+
+WS = UUID("44444444-4444-4444-8444-444444444444")
 
 
 async def _aiter(chunks: Iterable[bytes]) -> AsyncIterator[bytes]:
@@ -23,7 +26,9 @@ async def _aiter(chunks: Iterable[bytes]) -> AsyncIterator[bytes]:
 def _save(
     storage: DocumentStorage, chunks: Iterable[bytes], filename: str, max_bytes: int = 1024
 ) -> StoredFile:
-    return asyncio.run(storage.save_stream(_aiter(chunks), filename=filename, max_bytes=max_bytes))
+    return asyncio.run(
+        storage.save_stream(_aiter(chunks), workspace_id=WS, filename=filename, max_bytes=max_bytes)
+    )
 
 
 def _tmp_files(base: Path) -> list[Path]:
@@ -32,7 +37,7 @@ def _tmp_files(base: Path) -> list[Path]:
 
 
 def _document_dirs(base: Path) -> list[Path]:
-    docs = base / "documents"
+    docs = base / "ws" / str(WS) / "documents"
     return list(docs.iterdir()) if docs.exists() else []
 
 
@@ -109,12 +114,12 @@ def test_save_pdf_success_and_checksum(tmp_path: Path) -> None:
     assert stored.content_type == "application/pdf"
     assert stored.size_bytes == len(PDF_BYTES)
     assert stored.sha256 == hashlib.sha256(PDF_BYTES).hexdigest()
-    assert stored.storage_key.startswith("documents/")
+    assert stored.storage_key.startswith(f"ws/{WS}/documents/")
     assert stored.storage_key.endswith("/original.pdf")
     assert "Quarterly" not in stored.storage_key
     path = storage.resolve(stored.storage_key)
     assert path.read_bytes() == PDF_BYTES
-    assert storage.exists(stored.storage_key)
+    assert asyncio.run(storage.exists(stored.storage_key))
     assert _tmp_files(tmp_path) == []
 
 
@@ -159,7 +164,9 @@ def test_size_limit_enforced_mid_stream(tmp_path: Path) -> None:
             yield b"x" * 100
 
     with pytest.raises(StorageError) as exc:
-        asyncio.run(storage.save_stream(chunks(), filename="big.txt", max_bytes=250))
+        asyncio.run(
+            storage.save_stream(chunks(), workspace_id=WS, filename="big.txt", max_bytes=250)
+        )
     assert exc.value.code == "file_too_large"
     assert len(consumed) == 3  # aborted as soon as the limit was exceeded
     assert _tmp_files(tmp_path) == []
@@ -212,7 +219,9 @@ def test_cancellation_cleans_temp_file(tmp_path: Path) -> None:
         raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(storage.save_stream(chunks(), filename="c.txt", max_bytes=1024))
+        asyncio.run(
+            storage.save_stream(chunks(), workspace_id=WS, filename="c.txt", max_bytes=1024)
+        )
     assert _tmp_files(tmp_path) == []
     assert _document_dirs(tmp_path) == []
 
@@ -228,7 +237,9 @@ def test_task_cancellation_cleans_temp_file(tmp_path: Path) -> None:
         yield b"never"
 
     async def run() -> None:
-        task = asyncio.create_task(storage.save_stream(chunks(), filename="c.txt", max_bytes=1024))
+        task = asyncio.create_task(
+            storage.save_stream(chunks(), workspace_id=WS, filename="c.txt", max_bytes=1024)
+        )
         await started.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -247,7 +258,9 @@ def test_other_exception_from_stream_cleans_up(tmp_path: Path) -> None:
         raise RuntimeError("client disconnected")
 
     with pytest.raises(RuntimeError):
-        asyncio.run(storage.save_stream(chunks(), filename="c.txt", max_bytes=1024))
+        asyncio.run(
+            storage.save_stream(chunks(), workspace_id=WS, filename="c.txt", max_bytes=1024)
+        )
     assert _tmp_files(tmp_path) == []
 
 
@@ -261,6 +274,9 @@ def test_other_exception_from_stream_cleans_up(tmp_path: Path) -> None:
     [
         "../x",
         "documents/../../etc",
+        "ws/not-a-uuid/documents/" + "a" * 32 + "/original.pdf",
+        f"ws/{WS}/../documents/" + "a" * 32 + "/original.pdf",
+        f"ws/{WS}/" + "a" * 32 + "/original.pdf",
         "documents/../../etc/passwd",
         "/etc/passwd",
         "C:\\Windows\\win.ini",
@@ -290,7 +306,9 @@ def test_resolve_valid_key_inside_base(tmp_path: Path) -> None:
     key = "documents/" + "0" * 32 + "/original.md"
     resolved = storage.resolve(key)
     assert resolved.is_relative_to(tmp_path.resolve())
-    assert not storage.exists(key)
+    scoped = storage.resolve(f"ws/{WS}/documents/" + "0" * 32 + "/original.md")
+    assert scoped.is_relative_to(tmp_path.resolve())
+    assert not asyncio.run(storage.exists(key))
 
 
 def test_delete_is_idempotent_and_removes_dir(tmp_path: Path) -> None:
@@ -300,7 +318,7 @@ def test_delete_is_idempotent_and_removes_dir(tmp_path: Path) -> None:
     asyncio.run(storage.delete(stored.storage_key))
     assert not path.exists()
     assert not path.parent.exists()
-    assert not storage.exists(stored.storage_key)
+    assert not asyncio.run(storage.exists(stored.storage_key))
     asyncio.run(storage.delete(stored.storage_key))  # second delete is a no-op
     asyncio.run(storage.delete("documents/" + "f" * 32 + "/original.pdf"))
 

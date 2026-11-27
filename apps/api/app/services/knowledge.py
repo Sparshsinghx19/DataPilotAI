@@ -17,6 +17,7 @@ from uuid import UUID
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.context import WorkspaceContext
 from app.core.errors import AppError
 from app.knowledge.generation import generate_grounded_answer
 from app.knowledge.runtime import KnowledgeRuntime
@@ -51,6 +52,7 @@ from app.schemas.knowledge import (
     TokenUsage,
     VectorStoreStatus,
 )
+from app.services.usage import MeteredLLM, UsageMeter
 
 logger = logging.getLogger(__name__)
 
@@ -99,21 +101,36 @@ def _message_response(message: KnowledgeMessage) -> MessageResponse:
 # --------------------------------------------------------------------------------------------
 
 
+def _own_conversations(ctx: WorkspaceContext) -> list[Any]:
+    """Conversations are private to their creator within the workspace."""
+    return [
+        KnowledgeConversation.workspace_id == ctx.workspace_id,
+        KnowledgeConversation.created_by_user_id == ctx.user_id,
+    ]
+
+
 async def _conversation_or_404(
-    session: AsyncSession, conversation_id: UUID
+    session: AsyncSession, ctx: WorkspaceContext, conversation_id: UUID
 ) -> KnowledgeConversation:
-    conversation = await session.get(KnowledgeConversation, conversation_id)
+    conversation = await session.scalar(
+        select(KnowledgeConversation).where(
+            KnowledgeConversation.id == conversation_id, *_own_conversations(ctx)
+        )
+    )
     if conversation is None:
         raise AppError("Conversation not found.", code="conversation_not_found", status_code=404)
     return conversation
 
 
-async def _message_count(session: AsyncSession, conversation_id: UUID) -> int:
+async def _message_count(session: AsyncSession, conversation: KnowledgeConversation) -> int:
     return (
         await session.scalar(
             select(func.count())
             .select_from(KnowledgeMessage)
-            .where(KnowledgeMessage.conversation_id == conversation_id)
+            .where(
+                KnowledgeMessage.workspace_id == conversation.workspace_id,
+                KnowledgeMessage.conversation_id == conversation.id,
+            )
         )
         or 0
     )
@@ -129,26 +146,36 @@ def _conversation_response(conversation: KnowledgeConversation, count: int) -> C
     )
 
 
-async def create_conversation(session: AsyncSession, title: str | None) -> ConversationResponse:
+async def create_conversation(
+    session: AsyncSession, ctx: WorkspaceContext, title: str | None
+) -> ConversationResponse:
     clean = " ".join((title or "").split())[:200] or DEFAULT_TITLE
-    conversation = KnowledgeConversation(title=clean)
+    conversation = KnowledgeConversation(
+        workspace_id=ctx.workspace_id, created_by_user_id=ctx.user_id, title=clean
+    )
     session.add(conversation)
     await session.commit()
     return _conversation_response(conversation, 0)
 
 
 async def list_conversations(
-    session: AsyncSession, *, limit: int, offset: int
+    session: AsyncSession, ctx: WorkspaceContext, *, limit: int, offset: int
 ) -> ConversationListResponse:
-    total = await session.scalar(select(func.count()).select_from(KnowledgeConversation)) or 0
+    own = _own_conversations(ctx)
+    total = (
+        await session.scalar(select(func.count()).select_from(KnowledgeConversation).where(*own))
+        or 0
+    )
     counts = (
         select(KnowledgeMessage.conversation_id, func.count().label("n"))
+        .where(KnowledgeMessage.workspace_id == ctx.workspace_id)
         .group_by(KnowledgeMessage.conversation_id)
         .subquery()
     )
     rows = await session.execute(
         select(KnowledgeConversation, func.coalesce(counts.c.n, 0))
         .outerjoin(counts, counts.c.conversation_id == KnowledgeConversation.id)
+        .where(*own)
         .order_by(KnowledgeConversation.updated_at.desc(), KnowledgeConversation.id)
         .offset(offset)
         .limit(limit)
@@ -161,19 +188,29 @@ async def list_conversations(
     )
 
 
-async def get_conversation(session: AsyncSession, conversation_id: UUID) -> ConversationResponse:
-    conversation = await _conversation_or_404(session, conversation_id)
-    return _conversation_response(conversation, await _message_count(session, conversation_id))
+async def get_conversation(
+    session: AsyncSession, ctx: WorkspaceContext, conversation_id: UUID
+) -> ConversationResponse:
+    conversation = await _conversation_or_404(session, ctx, conversation_id)
+    return _conversation_response(conversation, await _message_count(session, conversation))
 
 
 async def list_messages(
-    session: AsyncSession, conversation_id: UUID, *, limit: int, offset: int
+    session: AsyncSession,
+    ctx: WorkspaceContext,
+    conversation_id: UUID,
+    *,
+    limit: int,
+    offset: int,
 ) -> MessageListResponse:
-    await _conversation_or_404(session, conversation_id)
-    total = await _message_count(session, conversation_id)
+    conversation = await _conversation_or_404(session, ctx, conversation_id)
+    total = await _message_count(session, conversation)
     rows = await session.scalars(
         select(KnowledgeMessage)
-        .where(KnowledgeMessage.conversation_id == conversation_id)
+        .where(
+            KnowledgeMessage.workspace_id == ctx.workspace_id,
+            KnowledgeMessage.conversation_id == conversation.id,
+        )
         .order_by(KnowledgeMessage.created_at, KnowledgeMessage.id)
         .offset(offset)
         .limit(limit)
@@ -183,25 +220,35 @@ async def list_messages(
     )
 
 
-async def delete_conversation(session: AsyncSession, conversation_id: UUID) -> None:
-    await _conversation_or_404(session, conversation_id)
+async def delete_conversation(
+    session: AsyncSession, ctx: WorkspaceContext, conversation_id: UUID
+) -> None:
+    conversation = await _conversation_or_404(session, ctx, conversation_id)
     await session.execute(
-        delete(KnowledgeMessage).where(KnowledgeMessage.conversation_id == conversation_id)
+        delete(KnowledgeMessage).where(
+            KnowledgeMessage.workspace_id == ctx.workspace_id,
+            KnowledgeMessage.conversation_id == conversation.id,
+        )
     )
     await session.execute(
-        delete(KnowledgeConversation).where(KnowledgeConversation.id == conversation_id)
+        delete(KnowledgeConversation).where(
+            KnowledgeConversation.id == conversation.id, *_own_conversations(ctx)
+        )
     )
     await session.commit()
 
 
 async def _recent_history(
-    session: AsyncSession, conversation_id: UUID, max_turns: int
+    session: AsyncSession, conversation: KnowledgeConversation, max_turns: int
 ) -> list[HistoryTurn]:
     if max_turns <= 0:
         return []
     rows = await session.scalars(
         select(KnowledgeMessage)
-        .where(KnowledgeMessage.conversation_id == conversation_id)
+        .where(
+            KnowledgeMessage.workspace_id == conversation.workspace_id,
+            KnowledgeMessage.conversation_id == conversation.id,
+        )
         .order_by(KnowledgeMessage.created_at.desc(), KnowledgeMessage.id.desc())
         .limit(max_turns)
     )
@@ -214,7 +261,10 @@ async def _recent_history(
 
 
 async def answer_question(
-    session: AsyncSession, runtime: KnowledgeRuntime, request: KnowledgeQueryRequest
+    session: AsyncSession,
+    runtime: KnowledgeRuntime,
+    ctx: WorkspaceContext,
+    request: KnowledgeQueryRequest,
 ) -> KnowledgeAnswerResponse:
     settings = runtime.settings
     if len(request.question) > settings.rag_question_max_chars:
@@ -224,21 +274,27 @@ async def answer_question(
     history: list[HistoryTurn] = []
     user_message: KnowledgeMessage | None = None
     if request.conversation_id is not None:
-        conversation = await _conversation_or_404(session, request.conversation_id)
-        history = await _recent_history(session, conversation.id, settings.rag_history_messages)
+        conversation = await _conversation_or_404(session, ctx, request.conversation_id)
+        history = await _recent_history(session, conversation, settings.rag_history_messages)
         # Retry after a failed answer: reuse the trailing unanswered identical question instead
         # of storing it twice (the client resends the same text).
         if history and history[-1].role == "user" and history[-1].content == request.question:
             user_message = await session.scalar(
                 select(KnowledgeMessage)
-                .where(KnowledgeMessage.conversation_id == conversation.id)
+                .where(
+                    KnowledgeMessage.workspace_id == conversation.workspace_id,
+                    KnowledgeMessage.conversation_id == conversation.id,
+                )
                 .order_by(KnowledgeMessage.created_at.desc(), KnowledgeMessage.id.desc())
                 .limit(1)
             )
             history = history[:-1]
         else:
             user_message = KnowledgeMessage(
-                conversation_id=conversation.id, role="user", content=request.question
+                workspace_id=conversation.workspace_id,
+                conversation_id=conversation.id,
+                role="user",
+                content=request.question,
             )
             session.add(user_message)
         if conversation.title == DEFAULT_TITLE:
@@ -249,18 +305,31 @@ async def answer_question(
 
     retrieval_started = time.perf_counter()
     retrieval = await runtime.retriever.retrieve(
-        session, request.question, document_ids=request.document_ids, top_k=request.top_k
+        session,
+        request.question,
+        workspace_id=ctx.workspace_id,
+        document_ids=request.document_ids,
+        top_k=request.top_k,
     )
     retrieval_ms = (time.perf_counter() - retrieval_started) * 1000
     # Sources are plain dataclasses: end the read transaction so no pooled connection sits
     # idle-in-transaction while the LLM generates (up to LLM_TIMEOUT_SECONDS x retries).
     await session.commit()
 
+    llm = runtime.llm
+    if llm is not None and runtime.sessions is not None:
+        # Quota-checked and metered per call (reserved before the provider is contacted).
+        llm = MeteredLLM(
+            llm,
+            UsageMeter(runtime.sessions, settings),
+            ctx,
+            operation="knowledge_query",
+        )
     answer = await generate_grounded_answer(
         question=request.question,
         retrieval=retrieval,
         history=history,
-        llm=runtime.llm,
+        llm=llm,
         temperature=settings.llm_temperature,
         max_tokens=settings.llm_max_tokens,
         max_history_turns=settings.rag_history_messages,
@@ -275,6 +344,7 @@ async def answer_question(
     assistant_message: KnowledgeMessage | None = None
     if conversation is not None:
         assistant_message = KnowledgeMessage(
+            workspace_id=conversation.workspace_id,
             conversation_id=conversation.id,
             role="assistant",
             content=answer.answer,
@@ -295,6 +365,7 @@ async def answer_question(
     logger.info(
         "Knowledge query answered",
         extra={
+            "workspace_id": str(ctx.workspace_id),
             "answer_status": answer.status,
             "sources": len(sources),
             "cited": len(citations),
@@ -327,8 +398,9 @@ async def answer_question(
 
 
 async def knowledge_status(
-    session: AsyncSession, runtime: KnowledgeRuntime
+    session: AsyncSession, runtime: KnowledgeRuntime, ctx: WorkspaceContext
 ) -> KnowledgeStatusResponse:
+    """Component health plus counts for the caller's workspace only (never global totals)."""
     settings = runtime.settings
     embeddings = runtime.embeddings
 
@@ -339,7 +411,16 @@ async def knowledge_status(
         dimension=embeddings.dimension if embeddings.is_loaded else None,
     )
 
-    vector_state, vector_count = await runtime.probe_vector_store(PROBE_TIMEOUT_SECONDS)
+    vector_state, _global_count = await runtime.probe_vector_store(PROBE_TIMEOUT_SECONDS)
+    vector_count: int | None = None
+    if vector_state == "ok":
+        try:
+            async with asyncio.timeout(PROBE_TIMEOUT_SECONDS):
+                vector_count = await asyncio.to_thread(
+                    runtime.vector_store.count_workspace, str(ctx.workspace_id)
+                )
+        except Exception as exc:
+            logger.warning("Vector count failed", extra={"error_type": type(exc).__name__})
 
     llm_state: ComponentState
     if runtime.llm is None:
@@ -354,10 +435,19 @@ async def knowledge_status(
             llm_state = "unavailable"
 
     status_rows = await session.execute(
-        select(KnowledgeDocument.status, func.count()).group_by(KnowledgeDocument.status)
+        select(KnowledgeDocument.status, func.count())
+        .where(KnowledgeDocument.workspace_id == ctx.workspace_id)
+        .group_by(KnowledgeDocument.status)
     )
     by_status: dict[str, int] = {status: int(count) for status, count in status_rows}
-    chunk_total = await session.scalar(select(func.count()).select_from(DocumentChunk)) or 0
+    chunk_total = (
+        await session.scalar(
+            select(func.count())
+            .select_from(DocumentChunk)
+            .where(DocumentChunk.workspace_id == ctx.workspace_id)
+        )
+        or 0
+    )
 
     return KnowledgeStatusResponse(
         embedding=embedding,

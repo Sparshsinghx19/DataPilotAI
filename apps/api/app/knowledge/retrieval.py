@@ -123,10 +123,16 @@ class KnowledgeRetriever:
             raise EmbeddingError("embedding_failed") from exc
 
     async def _search(
-        self, vector: list[float], limit: int, document_filter: list[str] | None
+        self,
+        workspace_id: UUID,
+        vector: list[float],
+        limit: int,
+        document_filter: list[str] | None,
     ) -> list[VectorHit]:
         try:
-            return await asyncio.to_thread(self._vector_store.query, vector, limit, document_filter)
+            return await asyncio.to_thread(
+                self._vector_store.query, str(workspace_id), vector, limit, document_filter
+            )
         except VectorStoreError:
             raise
         except Exception as exc:
@@ -137,9 +143,12 @@ class KnowledgeRetriever:
         session: AsyncSession,
         question: str,
         *,
+        workspace_id: UUID,
         document_ids: Sequence[UUID] | None = None,
         top_k: int | None = None,
     ) -> RetrievalResult:
+        """Workspace-scoped retrieval. A hit is returned only if the vector store *and*
+        PostgreSQL both place the chunk in ``workspace_id`` (architecture D26)."""
         query = self._validate_question(question)
         k = self._clamp_top_k(top_k)
 
@@ -156,7 +165,7 @@ class KnowledgeRetriever:
 
         start = time.perf_counter()
         limit = min(k * self._oversample, MAX_CANDIDATES)
-        hits = await self._search(vector, limit, document_filter)
+        hits = await self._search(workspace_id, vector, limit, document_filter)
         search_ms = _elapsed_ms(start)
 
         start = time.perf_counter()
@@ -169,6 +178,8 @@ class KnowledgeRetriever:
                 .join(KnowledgeDocument, DocumentChunk.document_id == KnowledgeDocument.id)
                 .where(
                     DocumentChunk.id.in_(wanted),
+                    DocumentChunk.workspace_id == workspace_id,
+                    KnowledgeDocument.workspace_id == workspace_id,
                     KnowledgeDocument.status == "indexed",
                     DocumentChunk.embedding_model == self._embeddings.model_id,
                 )

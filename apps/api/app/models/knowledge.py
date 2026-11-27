@@ -13,6 +13,8 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
@@ -37,15 +39,37 @@ def _in_list(values: tuple[str, ...]) -> str:
     return ", ".join(f"'{value}'" for value in values)
 
 
+def _workspace_fk() -> Mapped[UUID]:
+    return mapped_column(
+        Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+
+
+def _creator_fk() -> Mapped[UUID | None]:
+    return mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 class KnowledgeDocument(Base):
     """An uploaded document and its ingestion lifecycle state."""
 
     __tablename__ = "knowledge_documents"
     __table_args__ = (
         CheckConstraint(f"status IN ({_in_list(DOCUMENT_STATUSES)})", name="status_valid"),
+        # Target of the composite (workspace_id, document_id) FK from document_chunks.
+        UniqueConstraint("workspace_id", "id", name="uq_knowledge_documents_workspace_id_id"),
+        # Duplicate detection is per workspace: no cross-tenant existence oracle.
+        UniqueConstraint(
+            "workspace_id", "checksum_sha256", name="uq_knowledge_documents_workspace_checksum"
+        ),
+        Index("ix_knowledge_documents_workspace_created", "workspace_id", "created_at"),
+        Index("ix_knowledge_documents_workspace_status", "workspace_id", "status"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[UUID] = _workspace_fk()
+    created_by_user_id: Mapped[UUID | None] = _creator_fk()
     name: Mapped[str] = mapped_column(String(255), nullable=False, doc="Display name.")
     original_filename: Mapped[str] = mapped_column(
         String(255), nullable=False, doc="Sanitised client filename (display only)."
@@ -57,7 +81,7 @@ class KnowledgeDocument(Base):
     file_extension: Mapped[str] = mapped_column(String(16), nullable=False)
     file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     checksum_sha256: Mapped[str] = mapped_column(
-        String(64), nullable=False, unique=True, doc="Duplicate-upload detection."
+        String(64), nullable=False, doc="Duplicate-upload detection (per workspace)."
     )
     page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     char_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -106,15 +130,20 @@ class DocumentChunk(Base):
     __tablename__ = "document_chunks"
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_index", name="uq_document_chunks_document_index"),
+        # Composite FK: a chunk can only belong to a document of the same workspace.
+        ForeignKeyConstraint(
+            ["workspace_id", "document_id"],
+            ["knowledge_documents.workspace_id", "knowledge_documents.id"],
+            ondelete="CASCADE",
+            name="fk_document_chunks_workspace_document",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
-    document_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("knowledge_documents.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, doc="Denormalised from the document."
     )
+    document_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -136,9 +165,22 @@ class DocumentChunk(Base):
 
 
 class KnowledgeConversation(Base):
+    """Private to its creator inside the workspace."""
+
     __tablename__ = "knowledge_conversations"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "id", name="uq_knowledge_conversations_workspace_id_id"),
+        Index(
+            "ix_knowledge_conversations_workspace_creator_updated",
+            "workspace_id",
+            "created_by_user_id",
+            "updated_at",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[UUID] = _workspace_fk()
+    created_by_user_id: Mapped[UUID | None] = _creator_fk()
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now, server_default=func.now()
@@ -170,15 +212,21 @@ class KnowledgeMessage(Base):
     """A conversation turn. Assistant messages keep the exact citations they were shown with."""
 
     __tablename__ = "knowledge_messages"
-    __table_args__ = (CheckConstraint("role IN ('user', 'assistant')", name="role_valid"),)
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="role_valid"),
+        ForeignKeyConstraint(
+            ["workspace_id", "conversation_id"],
+            ["knowledge_conversations.workspace_id", "knowledge_conversations.id"],
+            ondelete="CASCADE",
+            name="fk_knowledge_messages_workspace_conversation",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
-    conversation_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("knowledge_conversations.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, doc="Denormalised from the conversation."
     )
+    conversation_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str | None] = mapped_column(

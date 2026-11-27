@@ -31,7 +31,7 @@ from app.knowledge.embeddings import SentenceTransformerEmbeddings
 from app.knowledge.evaluation import evaluate_retrieval
 from app.knowledge.retrieval import KnowledgeRetriever
 from app.knowledge.vector_store import ChromaVectorStore
-from tests.knowledge.eval_corpus import ALL_QUERIES, index_corpus
+from tests.knowledge.eval_corpus import ALL_QUERIES, EVAL_WORKSPACE_ID, index_corpus
 
 THRESHOLDS = (0.0, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45)
 
@@ -64,7 +64,7 @@ async def main(model: str) -> None:
 
             async def retrieve(question: str, r: KnowledgeRetriever = retriever) -> object:
                 async with factory() as session:
-                    return await r.retrieve(session, question)
+                    return await r.retrieve(session, question, workspace_id=EVAL_WORKSPACE_ID)
 
             report = await evaluate_retrieval(retrieve, ALL_QUERIES)  # type: ignore[arg-type]
             if threshold == 0.0:

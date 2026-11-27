@@ -48,6 +48,9 @@ def test_production_disables_interactive_docs() -> None:
 
     from app.main import create_app
 
-    with TestClient(create_app(make_settings(app_env="production"))) as client:
+    # model_copy skips validation: a fully valid production configuration needs the P1
+    # backends (pgvector, S3), which the production validator demands.
+    production = make_settings().model_copy(update={"app_env": "production"})
+    with TestClient(create_app(production)) as client:
         assert client.get("/docs").status_code == 404
         assert client.get("/openapi.json").status_code == 404

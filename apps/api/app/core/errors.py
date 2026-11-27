@@ -29,12 +29,14 @@ class AppError(Exception):
         code: str = "bad_request",
         status_code: int = HTTPStatus.BAD_REQUEST,
         details: list[ErrorDetail] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
         self.status_code = int(status_code)
         self.details = details or []
+        self.headers = headers
 
 
 def error_response(
@@ -64,7 +66,14 @@ def _code_for_status(status_code: int) -> str:
 
 async def _handle_app_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, AppError)  # noqa: S101 - narrowing for the type checker
-    return error_response(exc.status_code, exc.code, exc.message, _request_id(request), exc.details)
+    return error_response(
+        exc.status_code,
+        exc.code,
+        exc.message,
+        _request_id(request),
+        exc.details,
+        headers=exc.headers,
+    )
 
 
 async def _handle_http_exception(request: Request, exc: Exception) -> JSONResponse:

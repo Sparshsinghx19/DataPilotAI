@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -264,6 +265,7 @@ def test_startup_reconciliation_marks_interrupted_documents(tmp_path: Path) -> N
             for status in ("indexing", "indexed"):
                 session.add(
                     KnowledgeDocument(
+                        workspace_id=uuid4(),
                         name=status,
                         original_filename=f"{status}.md",
                         storage_key=f"documents/{status}/original.md",

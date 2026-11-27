@@ -5,6 +5,7 @@ Values are read from the process environment first, then from the repository-roo
 reprs and never serialised by accident.
 """
 
+import ipaddress
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -17,6 +18,8 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 REPO_ROOT_ENV_FILE = REPO_ROOT / ".env"
 
 Environment = Literal["development", "test", "production"]
+# Values shipped in .env.example / docs; never acceptable in production.
+_WEAK_SECRETS = frozenset({"", "datapilot", "datapilot_dev_password_2026", "change-me", "password"})
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 LogFormat = Literal["json", "console"]
 
@@ -109,6 +112,61 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(default=0.1, ge=0, le=2)
     llm_max_tokens: int = Field(default=800, ge=16, le=8192)
 
+    # --- Authentication & sessions (Milestone 2.5) -------------------------
+    session_cookie_secure: bool | None = Field(
+        default=None,
+        description="Secure flag on the session cookie. Unset: on in production, off in "
+        "development/test (plain-http localhost). Production refuses false.",
+    )
+    session_idle_days: int = Field(default=14, ge=1, le=90)
+    session_absolute_days: int = Field(default=30, ge=1, le=365)
+    password_min_length: int = Field(default=12, ge=8, le=64)
+    rate_limit_login_per_ip: int = Field(default=10, ge=1)
+    rate_limit_login_per_email: int = Field(default=5, ge=1)
+    rate_limit_login_window_seconds: int = Field(default=15 * 60, ge=1)
+    rate_limit_register_per_ip: int = Field(default=5, ge=1)
+    rate_limit_register_window_seconds: int = Field(default=60 * 60, ge=1)
+
+    # --- Rate limits for authenticated APIs (Redis fixed windows) ------------
+    rate_limit_api_per_user: int = Field(default=300, ge=1)
+    rate_limit_api_window_seconds: int = Field(default=60, ge=1)
+    rate_limit_upload_per_user: int = Field(default=30, ge=1)
+    rate_limit_upload_window_seconds: int = Field(default=3600, ge=1)
+    rate_limit_ai_per_user: int = Field(default=30, ge=1)
+    rate_limit_ai_window_seconds: int = Field(default=60, ge=1)
+    rate_limit_reindex_per_user: int = Field(default=20, ge=1)
+    rate_limit_reindex_window_seconds: int = Field(default=3600, ge=1)
+    trusted_proxies: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Comma-separated IPs/CIDRs of reverse proxies whose X-Forwarded-For is "
+        "honoured. Empty: the socket peer address is the client IP.",
+    )
+
+    # --- Workspace quotas ----------------------------------------------------
+    quota_max_datasets: int = Field(default=100, ge=0)
+    quota_max_documents: int = Field(default=200, ge=0)
+    quota_max_storage_bytes: int = Field(default=1024**3, ge=0)
+    quota_max_chunks: int = Field(default=50_000, ge=0)
+    quota_ai_requests_per_day: int = Field(default=500, ge=0)
+    quota_ai_tokens_per_month: int = Field(default=2_000_000, ge=0)
+    quota_max_concurrent_ai: int = Field(default=2, ge=1)
+    quota_max_concurrent_ingestion: int = Field(default=3, ge=1)
+    dataset_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024, le=1024**3)
+
+    # --- Backends (production requires the P1 implementations) -------------
+    vector_backend: Literal["chroma"] = "chroma"
+    storage_backend: Literal["local", "s3"] = "local"
+    s3_bucket: str | None = None
+    s3_prefix: str = Field(default="", max_length=200, pattern=r"^[A-Za-z0-9/_.-]*$")
+    s3_region: str | None = None
+    s3_endpoint_url: str | None = Field(
+        default=None, description="Custom endpoint for R2/MinIO; unset for AWS S3."
+    )
+    s3_access_key_id: SecretStr | None = None
+    s3_secret_access_key: SecretStr | None = None
+    s3_addressing_style: Literal["auto", "virtual", "path"] = "auto"
+    s3_server_side_encryption: Literal["AES256", "aws:kms"] | None = "AES256"
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _parse_cors_origins(cls, value: object) -> object:
@@ -128,7 +186,37 @@ class Settings(BaseSettings):
             normalised.append(origin.rstrip("/"))
         return normalised
 
-    @field_validator("redis_password", "llm_api_key", "llm_base_url", mode="before")
+    @field_validator("trusted_proxies", mode="before")
+    @classmethod
+    def _parse_trusted_proxies(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _validate_trusted_proxies(cls, values: list[str]) -> list[str]:
+        for value in values:
+            try:
+                network = ipaddress.ip_network(value, strict=False)
+            except ValueError:
+                raise ValueError(f"TRUSTED_PROXIES entry is not an IP or CIDR: {value!r}") from None
+            if network.prefixlen == 0:
+                raise ValueError("TRUSTED_PROXIES must not trust every address")
+        return values
+
+    @field_validator(
+        "redis_password",
+        "llm_api_key",
+        "llm_base_url",
+        "s3_bucket",
+        "s3_region",
+        "s3_endpoint_url",
+        "s3_access_key_id",
+        "s3_secret_access_key",
+        "s3_server_side_encryption",
+        mode="before",
+    )
     @classmethod
     def _empty_string_is_none(cls, value: object) -> object:
         if value == "":
@@ -157,7 +245,62 @@ class Settings(BaseSettings):
             raise ValueError("CHUNK_MIN_TOKENS must not exceed CHUNK_SIZE_TOKENS")
         if self.rag_top_k > self.rag_max_top_k:
             raise ValueError("RAG_TOP_K must not exceed RAG_MAX_TOP_K")
+        if self.session_idle_days > self.session_absolute_days:
+            raise ValueError("SESSION_IDLE_DAYS must not exceed SESSION_ABSOLUTE_DAYS")
+        if self.storage_backend == "s3":
+            if not self.s3_bucket:
+                raise ValueError("STORAGE_BACKEND=s3 requires S3_BUCKET")
+            if (self.s3_access_key_id is None) != (self.s3_secret_access_key is None):
+                raise ValueError(
+                    "Set both S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY, or neither "
+                    "(to use the platform's credential chain)"
+                )
+        if self.s3_endpoint_url is not None and not self.s3_endpoint_url.startswith(
+            ("http://", "https://")
+        ):
+            raise ValueError("S3_ENDPOINT_URL must start with http:// or https://")
         return self
+
+    @model_validator(mode="after")
+    def _validate_production(self) -> "Settings":
+        """Refuse to start production with insecure or single-node-only configuration."""
+        if not self.is_production:
+            return self
+        problems: list[str] = []
+        if any(not origin.startswith("https://") for origin in self.cors_origins):
+            problems.append("CORS_ORIGINS must all be https://")
+        if self.session_cookie_secure is False:
+            problems.append("SESSION_COOKIE_SECURE must not be false")
+        if self.log_format != "json":
+            problems.append("LOG_FORMAT must be json")
+        if self.llm_base_url is None:
+            problems.append("LLM_BASE_URL must be set")
+        elif not self.llm_base_url.startswith("https://"):
+            problems.append("LLM_BASE_URL must be https://")
+        if self.vector_backend == "chroma":
+            problems.append("VECTOR_BACKEND=chroma is single-writer; pgvector is required (P1)")
+        if self.storage_backend == "local":
+            problems.append("STORAGE_BACKEND=local is not shared storage; use s3")
+        if self.s3_endpoint_url is not None and not self.s3_endpoint_url.startswith("https://"):
+            problems.append("S3_ENDPOINT_URL must be https://")
+        if self.postgres_password.get_secret_value() in _WEAK_SECRETS:
+            problems.append("POSTGRES_PASSWORD is a development placeholder")
+        if self.redis_password is None or self.redis_password.get_secret_value() in _WEAK_SECRETS:
+            problems.append("REDIS_PASSWORD must be set to a non-placeholder value")
+        if problems:
+            raise ValueError("Insecure production configuration: " + "; ".join(problems))
+        return self
+
+    @property
+    def cookie_secure(self) -> bool:
+        if self.session_cookie_secure is not None:
+            return self.session_cookie_secure
+        return self.is_production
+
+    @property
+    def session_cookie_name(self) -> str:
+        # The __Host- prefix (Secure, Path=/, no Domain) pins the cookie to the API host.
+        return "__Host-dp_session" if self.cookie_secure else "dp_session"
 
     @property
     def llm_configured(self) -> bool:

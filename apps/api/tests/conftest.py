@@ -93,6 +93,10 @@ def _offline_knowledge_runtime(
         )
 
     monkeypatch.setattr(main_module, "build_knowledge_runtime", _fake_runtime)
+    # No Redis in unit tests: auth rate limits use an in-process counter.
+    from app.core.rate_limit import InMemoryRateLimiter
+
+    monkeypatch.setattr(main_module, "RedisRateLimiter", lambda _redis: InMemoryRateLimiter())
     if request.node.get_closest_marker("reconcile") is None:
 
         async def _no_reconcile(*_: object) -> list[object]:

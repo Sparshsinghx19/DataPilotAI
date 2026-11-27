@@ -1,11 +1,19 @@
 """Dataset endpoints."""
 
+from collections.abc import AsyncIterator
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, Query, UploadFile, status
 
-from app.api.deps import DbSessionDep
+from app.api.deps import (
+    DbSessionDep,
+    ObjectStorageDep,
+    SettingsDep,
+    WorkspaceDep,
+    WritableWorkspaceDep,
+    rate_limit,
+)
 from app.schemas.dataset import (
     DatasetListResponse,
     DatasetPreviewResponse,
@@ -24,19 +32,42 @@ from app.services.dataset import (
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
+_UPLOAD_READ_BYTES = 1024 * 1024
+
+
+async def _iter_upload(upload: UploadFile) -> AsyncIterator[bytes]:
+    while chunk := await upload.read(_UPLOAD_READ_BYTES):
+        yield chunk
+
 
 @router.post(
     "",
     response_model=DatasetResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Upload and register a new CSV dataset",
+    dependencies=[rate_limit("upload")],
 )
 async def upload_dataset_endpoint(
     session: DbSessionDep,
+    ctx: WritableWorkspaceDep,
+    settings: SettingsDep,
+    storage: ObjectStorageDep,
     file: Annotated[UploadFile, File(description="CSV file to upload")],
     name: Annotated[str | None, Form(description="Optional custom dataset name")] = None,
 ) -> DatasetResponse:
-    return await ingest_dataset(session, file, dataset_name=name)
+    try:
+        return await ingest_dataset(
+            session,
+            ctx,
+            _iter_upload(file),
+            filename=file.filename,
+            content_type=file.content_type,
+            dataset_name=name,
+            settings=settings,
+            storage=storage,
+        )
+    finally:
+        await file.close()
 
 
 @router.get(
@@ -46,10 +77,11 @@ async def upload_dataset_endpoint(
 )
 async def list_datasets_endpoint(
     session: DbSessionDep,
+    ctx: WorkspaceDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DatasetListResponse:
-    return await list_datasets(session, limit=limit, offset=offset)
+    return await list_datasets(session, ctx, limit=limit, offset=offset)
 
 
 @router.get(
@@ -60,8 +92,9 @@ async def list_datasets_endpoint(
 async def get_dataset_endpoint(
     dataset_id: UUID,
     session: DbSessionDep,
+    ctx: WorkspaceDep,
 ) -> DatasetResponse:
-    return await get_dataset(session, dataset_id)
+    return await get_dataset(session, ctx, dataset_id)
 
 
 @router.get(
@@ -72,8 +105,9 @@ async def get_dataset_endpoint(
 async def get_dataset_schema_endpoint(
     dataset_id: UUID,
     session: DbSessionDep,
+    ctx: WorkspaceDep,
 ) -> DatasetSchemaResponse:
-    return await get_dataset_schema(session, dataset_id)
+    return await get_dataset_schema(session, ctx, dataset_id)
 
 
 @router.get(
@@ -84,8 +118,9 @@ async def get_dataset_schema_endpoint(
 async def get_dataset_quality_endpoint(
     dataset_id: UUID,
     session: DbSessionDep,
+    ctx: WorkspaceDep,
 ) -> DatasetQualityResponse:
-    return await get_dataset_quality(session, dataset_id)
+    return await get_dataset_quality(session, ctx, dataset_id)
 
 
 @router.get(
@@ -96,6 +131,8 @@ async def get_dataset_quality_endpoint(
 async def get_dataset_preview_endpoint(
     dataset_id: UUID,
     session: DbSessionDep,
+    ctx: WorkspaceDep,
+    storage: ObjectStorageDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> DatasetPreviewResponse:
-    return await get_dataset_preview(session, dataset_id, limit=limit)
+    return await get_dataset_preview(session, ctx, dataset_id, limit=limit, storage=storage)

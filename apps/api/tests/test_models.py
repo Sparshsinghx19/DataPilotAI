@@ -85,6 +85,7 @@ def test_dataset_persistence_roundtrip() -> None:
             name="Product Catalog",
             original_filename="catalog.csv",
             storage_key="datasets/catalog_v1.csv",
+            workspace_id=uuid4(),
             file_size_bytes=2048,
             checksum_sha256="1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
             row_count=150,

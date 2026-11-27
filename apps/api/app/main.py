@@ -18,14 +18,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app import __version__
-from app.api.deps import CLIENT_HEADER
+from app.api.deps import WORKSPACE_HEADER
 from app.api.knowledge_errors import register_knowledge_exception_handlers
 from app.api.v1.router import api_router
 from app.core.body_limit import BodyLimitRule, BodySizeLimitMiddleware
 from app.core.config import Settings, get_settings
+from app.core.csrf import CLIENT_HEADER, CSRFMiddleware
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
+from app.core.rate_limit import RedisRateLimiter
 from app.db.postgres import create_db_engine, create_session_factory
 from app.db.redis import create_redis_client
 from app.knowledge.ingestion import reconcile_on_startup, sweep_orphan_files
@@ -39,6 +41,7 @@ KnowledgeFactory = Callable[[Settings, async_sessionmaker[AsyncSession]], Knowle
 # Multipart framing overhead allowed on top of the document size limit.
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 _JSON_BODY_LIMIT_BYTES = 256 * 1024
+_AUTH_BODY_LIMIT_BYTES = 16 * 1024
 
 
 async def _reconcile_knowledge(
@@ -73,6 +76,7 @@ def create_app(
         app.state.db_engine = (engine_factory or create_db_engine)(settings)
         app.state.session_factory = create_session_factory(app.state.db_engine)
         app.state.redis = create_redis_client(settings)
+        app.state.rate_limiter = RedisRateLimiter(app.state.redis)
         # Components load lazily (model on first use), so startup stays fast and never
         # fails because the embedding model, ChromaDB or the LLM is unavailable.
         app.state.knowledge = (knowledge_factory or build_knowledge_runtime)(
@@ -109,30 +113,30 @@ def create_app(
     register_knowledge_exception_handlers(app)
 
     # Middleware added last runs outermost:
-    #   CORS → RequestContext (request id, 500 fallback) → BodySizeLimit → routes.
+    #   CORS → RequestContext (request id, 500 fallback) → CSRF/Origin → BodySizeLimit → routes.
     prefix = settings.api_v1_prefix
     app.add_middleware(
         BodySizeLimitMiddleware,
         rules=[
             BodyLimitRule(
-                f"{prefix}/documents",
-                settings.document_max_bytes + _MULTIPART_OVERHEAD_BYTES,
-                required_header=(CLIENT_HEADER, "web"),
+                f"{prefix}/documents", settings.document_max_bytes + _MULTIPART_OVERHEAD_BYTES
             ),
             BodyLimitRule(
-                f"{prefix}/knowledge",
-                _JSON_BODY_LIMIT_BYTES,
-                required_header=(CLIENT_HEADER, "web"),
+                f"{prefix}/datasets", settings.dataset_max_bytes + _MULTIPART_OVERHEAD_BYTES
             ),
+            BodyLimitRule(f"{prefix}/knowledge", _JSON_BODY_LIMIT_BYTES),
+            BodyLimitRule(f"{prefix}/auth", _AUTH_BODY_LIMIT_BYTES),
         ],
     )
+    app.add_middleware(CSRFMiddleware, allowed_origins=settings.cors_origins)
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_credentials=False,  # Revisit when authentication (cookies) is introduced.
+        # Session cookie; origins are an explicit allowlist (wildcards rejected by Settings).
+        allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", REQUEST_ID_HEADER, CLIENT_HEADER],
+        allow_headers=["Content-Type", REQUEST_ID_HEADER, CLIENT_HEADER, WORKSPACE_HEADER],
         expose_headers=[REQUEST_ID_HEADER],
         max_age=600,
     )

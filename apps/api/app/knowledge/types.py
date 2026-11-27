@@ -195,6 +195,7 @@ VectorMetadata = dict[str, str | int | float | bool]
 @dataclass(frozen=True)
 class VectorRecord:
     vector_id: str  # == str(chunk_id)
+    workspace_id: str  # tenant scope; required on every record
     document_id: str
     chunk_id: str
     embedding: list[float]
@@ -214,6 +215,10 @@ class VectorStore(Protocol):
     """Blocking API (local ChromaDB). Async callers must use ``asyncio.to_thread``.
 
     Single-process writer: the ingestion runner serialises writes.
+
+    Tenant isolation (architecture D26): every read, count and delete takes a **required**
+    ``workspace_id`` and implementations must filter by it; there is no unscoped query.
+    ``count()`` is a global diagnostic for health probes only and is never shown to tenants.
     """
 
     def ensure_compatible(self, model_id: str, dimension: int) -> None: ...
@@ -221,14 +226,27 @@ class VectorStore(Protocol):
     def upsert(self, records: Sequence[VectorRecord]) -> None: ...
 
     def query(
-        self, embedding: Sequence[float], top_k: int, document_ids: Sequence[str] | None = None
+        self,
+        workspace_id: str,
+        embedding: Sequence[float],
+        top_k: int,
+        document_ids: Sequence[str] | None = None,
     ) -> list[VectorHit]: ...
 
-    def delete_document(self, document_id: str) -> None: ...
+    def delete_document(self, workspace_id: str, document_id: str) -> None: ...
 
-    def count_document(self, document_id: str) -> int: ...
+    def count_document(self, workspace_id: str, document_id: str) -> int: ...
+
+    def count_workspace(self, workspace_id: str) -> int: ...
 
     def count(self) -> int: ...
+
+
+def require_workspace_id(workspace_id: str) -> str:
+    """Guard for vector-store implementations: an empty scope must never mean "all"."""
+    if not isinstance(workspace_id, str) or not workspace_id.strip():
+        raise ValueError("workspace_id is required for vector store operations")
+    return workspace_id
 
 
 # --------------------------------------------------------------------------------------------

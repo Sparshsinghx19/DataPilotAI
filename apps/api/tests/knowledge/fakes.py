@@ -20,6 +20,7 @@ from app.knowledge.types import (
     VectorHit,
     VectorRecord,
     VectorStoreError,
+    require_workspace_id,
 )
 
 _WORD = re.compile(r"[a-z0-9]+")
@@ -133,15 +134,20 @@ class InMemoryVectorStore:
             self.records[record.vector_id] = record
 
     def query(
-        self, embedding: Sequence[float], top_k: int, document_ids: Sequence[str] | None = None
+        self,
+        workspace_id: str,
+        embedding: Sequence[float],
+        top_k: int,
+        document_ids: Sequence[str] | None = None,
     ) -> list[VectorHit]:
+        require_workspace_id(workspace_id)
         if self.fail_on_query:
             raise VectorStoreError("vector_store_unavailable")
         allowed = set(document_ids) if document_ids is not None else None
         scored = [
             (sum(a * b for a, b in zip(embedding, r.embedding, strict=True)), r)
             for r in self.records.values()
-            if allowed is None or r.document_id in allowed
+            if r.workspace_id == workspace_id and (allowed is None or r.document_id in allowed)
         ]
         scored.sort(key=lambda item: item[0], reverse=True)
         return [
@@ -155,11 +161,29 @@ class InMemoryVectorStore:
             for score, r in scored[:top_k]
         ]
 
-    def delete_document(self, document_id: str) -> None:
-        for key in [k for k, r in self.records.items() if r.document_id == document_id]:
+    def delete_document(self, workspace_id: str, document_id: str) -> None:
+        require_workspace_id(workspace_id)
+        for key in [
+            k
+            for k, r in self.records.items()
+            if r.workspace_id == workspace_id and r.document_id == document_id
+        ]:
             del self.records[key]
 
-    def count_document(self, document_id: str) -> int:
+    def count_document(self, workspace_id: str, document_id: str) -> int:
+        require_workspace_id(workspace_id)
+        return sum(
+            1
+            for r in self.records.values()
+            if r.workspace_id == workspace_id and r.document_id == document_id
+        )
+
+    def count_workspace(self, workspace_id: str) -> int:
+        require_workspace_id(workspace_id)
+        return sum(1 for r in self.records.values() if r.workspace_id == workspace_id)
+
+    def document_vector_count(self, document_id: str) -> int:
+        """Test helper: vectors for a document in *any* workspace (leak detection)."""
         return sum(1 for r in self.records.values() if r.document_id == document_id)
 
     def count(self) -> int:

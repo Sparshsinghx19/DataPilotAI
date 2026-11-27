@@ -23,6 +23,7 @@ from app.knowledge.types import VectorRecord, VectorStoreError
 from app.main import create_app
 from app.models.knowledge import DocumentChunk, KnowledgeDocument
 from app.services.documents import finish_pending_deletions
+from tests.auth_helpers import DEFAULT_WORKSPACE_ID
 from tests.conftest import make_settings
 from tests.knowledge.conftest import (
     CLIENT_HEADERS,
@@ -87,8 +88,13 @@ async def _force_status(harness: Harness, document_id: UUID, status: str) -> Non
 
 
 def _stored_files(settings_storage: Path) -> list[Path]:
-    documents = settings_storage / "documents"
-    return sorted(documents.glob("*/original.*")) if documents.is_dir() else []
+    files: list[Path] = []
+    for documents in (
+        settings_storage / "documents",
+        settings_storage / "ws" / str(DEFAULT_WORKSPACE_ID) / "documents",
+    ):
+        files.extend(documents.glob("*/original.*") if documents.is_dir() else [])
+    return sorted(files)
 
 
 def _upload_ok(harness: Harness, name: str = "doc.md", data: bytes = DOC_MD) -> UUID:
@@ -155,7 +161,7 @@ def test_delete_during_inflight_ingestion_leaves_nothing_behind(
 
     assert harness.run(_document(harness, document_id)) is None
     assert harness.run(_chunk_count(harness, document_id)) == 0
-    assert harness.vectors.count_document(str(document_id)) == 0
+    assert harness.vectors.count_document(harness.workspace_id, str(document_id)) == 0
     assert harness.vectors.count() == 0
     assert _stored_files(harness.settings.storage_dir) == []
     assert harness.client.get(f"/api/v1/documents/{document_id}").status_code == 404
@@ -189,7 +195,9 @@ def _seeded_harness(
 
     app = create_app(settings, engine_factory=lambda _: engine, knowledge_factory=factory)
     with TestClient(app, headers=CLIENT_HEADERS) as client:
-        yield Harness(client, settings, engine, llm, vectors, embeddings, box)
+        harness = Harness(client, settings, engine, llm, vectors, embeddings, box)
+        harness.start()
+        yield harness
 
 
 async def _seed_document(
@@ -212,6 +220,7 @@ async def _seed_document(
         session.add(
             KnowledgeDocument(
                 id=document_id,
+                workspace_id=DEFAULT_WORKSPACE_ID,
                 name="seeded",
                 original_filename="seeded.md",
                 storage_key=key,
@@ -227,6 +236,7 @@ async def _seed_document(
         session.add(
             DocumentChunk(
                 id=chunk_id,
+                workspace_id=DEFAULT_WORKSPACE_ID,
                 document_id=document_id,
                 chunk_index=0,
                 content="seeded chunk",
@@ -241,6 +251,7 @@ async def _seed_document(
         [
             VectorRecord(
                 vector_id=str(chunk_id),
+                workspace_id=str(DEFAULT_WORKSPACE_ID),
                 document_id=str(document_id),
                 chunk_id=str(chunk_id),
                 embedding=[0.1] * 256,
@@ -268,12 +279,12 @@ def test_startup_completes_pending_deletions(harness_settings: Any) -> None:
     with _seeded_harness(harness_settings, seed) as harness:
         assert harness.run(_document(harness, ids["deleting"])) is None
         assert harness.run(_chunk_count(harness, ids["deleting"])) == 0
-        assert harness.vectors.count_document(str(ids["deleting"])) == 0
+        assert harness.vectors.count_document(harness.workspace_id, str(ids["deleting"])) == 0
         # Untouched neighbour.
         kept = harness.run(_document(harness, ids["keep"]))
         assert kept is not None
         assert kept.status == "indexed"
-        assert harness.vectors.count_document(str(ids["keep"])) == 1
+        assert harness.vectors.count_document(harness.workspace_id, str(ids["keep"])) == 1
         assert len(_stored_files(harness.settings.storage_dir)) == 1
         assert harness.client.get("/api/v1/documents").json()["total"] == 1
 
@@ -416,7 +427,7 @@ def test_missing_client_header_is_rejected_with_403(
     # Nothing was executed.
     harness.client.headers["X-DataPilot-Client"] = "web"
     assert harness.run(_document(harness, document_id)) is not None
-    assert harness.vectors.count_document(str(document_id)) > 0
+    assert harness.vectors.count_document(harness.workspace_id, str(document_id)) > 0
 
 
 def test_cross_site_upload_without_header_is_rejected_before_parsing(harness: Harness) -> None:
@@ -459,10 +470,10 @@ def test_vector_store_failure_during_delete_is_retryable(
     original_delete = harness.vectors.delete_document
     failing = {"on": True}
 
-    def flaky_delete(doc_id: str) -> None:
+    def flaky_delete(workspace_id: str, doc_id: str) -> None:
         if failing["on"]:
             raise VectorStoreError("vector_store_unavailable")
-        original_delete(doc_id)
+        original_delete(workspace_id, doc_id)
 
     monkeypatch.setattr(harness.vectors, "delete_document", flaky_delete)
 
@@ -503,14 +514,14 @@ def test_reindex_with_missing_file_fails_with_file_missing(harness: Harness) -> 
     assert document.error_stage == "extracting"
     assert document.chunk_count == 0
     assert harness.run(_chunk_count(harness, document_id)) == 0
-    assert harness.vectors.count_document(str(document_id)) == 0
+    assert harness.vectors.count_document(harness.workspace_id, str(document_id)) == 0
 
 
 # ------------------------------------------------------------------ 10. index_inconsistent
 def test_index_inconsistent_commits_nothing(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(harness.vectors, "count_document", lambda _document_id: 0)
+    monkeypatch.setattr(harness.vectors, "count_document", lambda _workspace_id, _document_id: 0)
 
     response = harness.upload("doc.md", DOC_MD)
 

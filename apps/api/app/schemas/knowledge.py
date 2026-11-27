@@ -21,6 +21,8 @@ DOCUMENT_ERROR_MESSAGES: dict[str, str] = {
     "text_decode_error": "The file is not valid UTF-8 text.",
     "binary_content": "The file contains binary data and is not a text document.",
     "document_too_large": "The extracted text exceeds the configured size limit.",
+    "chunk_quota_exceeded": "Indexing this document would exceed the workspace's indexed-chunk "
+    "limit. Delete documents you no longer need, then re-index.",
     "extraction_timeout": "Text extraction took too long and was stopped.",
     "extraction_failed": "Text extraction failed.",
     "file_missing": "The stored file is missing. Delete the document and upload it again.",

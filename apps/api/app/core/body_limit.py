@@ -5,7 +5,7 @@ run, so checks in handlers cannot stop a large or cross-site upload from being r
 pure-ASGI middleware, for configured path prefixes:
 
 1. Rejects state-changing requests lacking the required client header (403) without reading
-   the body (cross-site guard; see ``app.api.deps.require_client_header``).
+   the body (cross-site guard; the global guard is ``app.core.csrf.CSRFMiddleware``).
 2. Rejects bodies over the limit: immediately when ``Content-Length`` is too large, otherwise
    as soon as the streamed byte count crosses it (413). FastAPI converts exceptions raised
    while parsing a form into a 400, so an overflow detected mid-stream replaces whatever

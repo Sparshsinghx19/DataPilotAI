@@ -48,6 +48,7 @@ from app.knowledge.types import (
     chunk_uuid,
 )
 from app.models.knowledge import DocumentChunk, KnowledgeDocument
+from app.services.quotas import count_chunks, lock_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,8 @@ class IngestionConfig:
     chunk_overlap_tokens: int
     chunk_min_tokens: int
     extraction: ExtractionLimits
+    # Workspace quota on stored chunks (None: unlimited, e.g. tooling).
+    max_workspace_chunks: int | None = None
 
 
 class _Aborted(Exception):
@@ -107,7 +110,16 @@ class IngestionPipeline:
 
     async def _mark_failed(self, document_id: UUID, code: str, stage: str) -> None:
         try:
-            await asyncio.to_thread(self._vectors.delete_document, str(document_id))
+            async with self._sessions() as session:
+                workspace_id = await session.scalar(
+                    select(KnowledgeDocument.workspace_id).where(
+                        KnowledgeDocument.id == document_id
+                    )
+                )
+            if workspace_id is not None:
+                await asyncio.to_thread(
+                    self._vectors.delete_document, str(workspace_id), str(document_id)
+                )
         except Exception:
             logger.warning(
                 "Vector cleanup after failure did not complete",
@@ -149,6 +161,7 @@ class IngestionPipeline:
                 if document is None or document.status == "deleting":
                     return
                 storage_key, extension = document.storage_key, document.file_extension
+                workspace_id = str(document.workspace_id)
 
             await self._set_status(
                 document_id, "extracting", error_code=None, error_stage=None, chunk_count=0
@@ -187,7 +200,7 @@ class IngestionPipeline:
 
             stage = "indexing"
             await self._set_status(document_id, "indexing")
-            await self._index(document_id, drafts)
+            await self._index(document_id, workspace_id, drafts)
             logger.info(
                 "Document indexed",
                 extra={
@@ -199,7 +212,9 @@ class IngestionPipeline:
         except _Aborted:
             # The document is being deleted: remove anything this run may have written.
             try:
-                await asyncio.to_thread(self._vectors.delete_document, str(document_id))
+                await asyncio.to_thread(
+                    self._vectors.delete_document, workspace_id, str(document_id)
+                )
             except Exception:
                 logger.warning(
                     "Vector cleanup after abort did not complete",
@@ -221,13 +236,14 @@ class IngestionPipeline:
             await self._mark_failed(document_id, "internal_error", stage)
 
     async def _extract(self, storage_key: str, extension: str) -> ExtractedDocument:
-        if not self._storage.exists(storage_key):
+        if not await self._storage.exists(storage_key):
             raise KnowledgeError("file_missing")
-        path = self._storage.resolve(storage_key)
         started = time.perf_counter()
-        extracted = await asyncio.to_thread(
-            extract_document, path, extension, self._config.extraction
-        )
+        # Local backend: the real file; S3: a private temp download removed afterwards.
+        async with self._storage.open_local(storage_key) as path:
+            extracted = await asyncio.to_thread(
+                extract_document, path, extension, self._config.extraction
+            )
         logger.info(
             "Text extracted",
             extra={
@@ -250,13 +266,13 @@ class IngestionPipeline:
             size = min(size, max(limit - 4, 16))  # headroom for special tokens
         return size
 
-    async def _index(self, document_id: UUID, drafts: list[ChunkDraft]) -> None:
+    async def _index(self, document_id: UUID, workspace_id: str, drafts: list[ChunkDraft]) -> None:
         model_id = self._embeddings.model_id
         await asyncio.to_thread(
             self._vectors.ensure_compatible, model_id, self._embeddings.dimension
         )
         # Clean slate for re-indexing: previous vectors are removed before new ones are written.
-        await asyncio.to_thread(self._vectors.delete_document, str(document_id))
+        await asyncio.to_thread(self._vectors.delete_document, workspace_id, str(document_id))
 
         async with self._sessions() as session:
             document = await session.get(KnowledgeDocument, document_id)
@@ -283,6 +299,7 @@ class IngestionPipeline:
                     session.add(
                         DocumentChunk(
                             id=chunk_id,
+                            workspace_id=document.workspace_id,
                             document_id=document_id,
                             chunk_index=draft.chunk_index,
                             content=draft.content,
@@ -297,6 +314,7 @@ class IngestionPipeline:
                     records.append(
                         VectorRecord(
                             vector_id=str(chunk_id),
+                            workspace_id=workspace_id,
                             document_id=str(document_id),
                             chunk_id=str(chunk_id),
                             embedding=vector,
@@ -304,11 +322,21 @@ class IngestionPipeline:
                         )
                     )
             embed_ms = (time.perf_counter() - embed_started) * 1000
+            if self._config.max_workspace_chunks is not None:
+                # The document's previous chunks were deleted above in this transaction; the
+                # workspace lock is held only from here to the commit below.
+                await lock_workspace(session, document.workspace_id)
+                existing = await count_chunks(session, document.workspace_id)
+                if existing + len(records) > self._config.max_workspace_chunks:
+                    await session.rollback()
+                    raise KnowledgeError("chunk_quota_exceeded")
             await session.flush()
 
             upsert_started = time.perf_counter()
             await asyncio.to_thread(self._vectors.upsert, records)
-            stored = await asyncio.to_thread(self._vectors.count_document, str(document_id))
+            stored = await asyncio.to_thread(
+                self._vectors.count_document, workspace_id, str(document_id)
+            )
             if stored != len(records):
                 raise KnowledgeError("index_inconsistent")
 
@@ -433,30 +461,29 @@ async def sweep_orphan_files(
     """Startup sweep: remove leftover temp uploads and stored files that no document row
     references (e.g. a crash between the atomic file move and the database commit).
 
-    Safe only at startup, before uploads are accepted (single API process)."""
+    Temp files are per host and always swept. Stored objects are swept only on the local
+    backend: a shared bucket may hold an object another replica has uploaded but not yet
+    committed, so S3 orphans are left to a bucket lifecycle rule (see saas-architecture.md).
+    Safe only at startup, before uploads are accepted."""
     async with session_factory() as session:
         referenced = set(await session.scalars(select(KnowledgeDocument.storage_key)))
 
-    def _sweep() -> list[str]:
+    tmp_dir = storage.objects.temp_dir
+
+    def _sweep_tmp() -> list[str]:
         removed: list[str] = []
-        tmp_dir = storage.base_dir / "tmp"
         if tmp_dir.is_dir():
-            for part in tmp_dir.glob("*.part"):
+            for part in [*tmp_dir.glob("*.part"), *tmp_dir.glob("*.download")]:
                 part.unlink(missing_ok=True)
                 removed.append("tmp")
-        documents_dir = storage.base_dir / "documents"
-        if documents_dir.is_dir():
-            for folder in documents_dir.iterdir():
-                for file in folder.glob("original.*") if folder.is_dir() else ():
-                    key = f"documents/{folder.name}/{file.name}"
-                    if key not in referenced:
-                        removed.append(key)
         return removed
 
-    orphans = await asyncio.to_thread(_sweep)
-    for key in orphans:
-        if key != "tmp":
-            await storage.delete(key)
+    orphans = await asyncio.to_thread(_sweep_tmp)
+    if storage.objects.backend == "local":
+        for key in await storage.list_document_keys():
+            if key not in referenced:
+                orphans.append(key)
+                await storage.delete(key)
     if orphans:
         logger.warning("Removed orphaned upload files on startup", extra={"files": len(orphans)})
     return len(orphans)

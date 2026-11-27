@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.db.object_storage import ObjectStorage, create_object_storage
 from app.knowledge.ingestion import IngestionConfig, IngestionPipeline, IngestionRunner
 from app.knowledge.retrieval import KnowledgeRetriever
 from app.knowledge.storage import DocumentStorage
@@ -37,6 +38,7 @@ class KnowledgeRuntime:
     llm: LLMProvider | None
     retriever: KnowledgeRetriever
     runner: IngestionRunner
+    sessions: async_sessionmaker[AsyncSession] | None = None
     _probe_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _last_probe: tuple[ComponentState, int | None] = ("unavailable", None)
 
@@ -95,6 +97,7 @@ def build_knowledge_runtime(
     llm: LLMProvider | None = None,
     use_configured_llm: bool = True,
     inline_ingestion: bool = False,
+    object_storage: ObjectStorage | None = None,
 ) -> KnowledgeRuntime:
     if embeddings is None:
         from app.knowledge.embeddings import SentenceTransformerEmbeddings
@@ -116,7 +119,7 @@ def build_knowledge_runtime(
 
         llm = create_llm_provider(settings)
 
-    storage = DocumentStorage(settings.storage_dir)
+    storage = DocumentStorage(object_storage or create_object_storage(settings))
     pipeline = IngestionPipeline(
         session_factory=session_factory,
         storage=storage,
@@ -129,6 +132,7 @@ def build_knowledge_runtime(
             extraction=ExtractionLimits(
                 max_pages=settings.pdf_max_pages, max_chars=settings.extraction_max_chars
             ),
+            max_workspace_chunks=settings.quota_max_chunks,
         ),
     )
     retriever = KnowledgeRetriever(
@@ -148,4 +152,5 @@ def build_knowledge_runtime(
         llm=llm,
         retriever=retriever,
         runner=IngestionRunner(pipeline, inline=inline_ingestion),
+        sessions=session_factory,
     )

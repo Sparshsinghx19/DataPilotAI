@@ -1,18 +1,20 @@
 """Tests for Dataset API endpoints and ingestion service."""
 
-from collections.abc import AsyncIterator
+import tempfile
+from collections.abc import Iterator
 from io import BytesIO
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.api.deps import get_db_session
-from app.db.base import Base
-from app.db.postgres import create_session_factory
-from app.main import create_app
+from app.db.object_storage import LocalObjectStorage
+from app.knowledge.types import StorageError
+from tests.auth_helpers import DEFAULT_WORKSPACE_ID
 from tests.conftest import make_settings
+from tests.knowledge.conftest import build_harness
 
 SAMPLE_CSV_CONTENT = b"""transaction_id,customer_id,amount,category
 tx_001,cust_101,150.50,electronics
@@ -22,34 +24,16 @@ tx_004,,12.00,groceries
 """
 
 
+# Never write into the repository storage/ directory.
+STORAGE_DIR = Path(tempfile.mkdtemp(prefix="datapilot-datasets-"))
+
+
 @pytest.fixture
-def test_app_and_client() -> tuple[TestClient, AsyncEngine]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
-
-    import asyncio
-
-    async def _init_db() -> None:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-
-    asyncio.run(_init_db())
-
-    factory = create_session_factory(engine)
-
-    async def _override_get_db_session() -> AsyncIterator[AsyncSession]:
-        async with factory() as session:
-            try:
-                yield session
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
-
-    app = create_app(make_settings())
-    app.dependency_overrides[get_db_session] = _override_get_db_session
-
-    client = TestClient(app)
-    return client, engine
+def test_app_and_client() -> Iterator[tuple[TestClient, AsyncEngine]]:
+    """Full app (lifespan, storage backend, auth) on SQLite, signed in as the default user."""
+    settings = make_settings(storage_dir=STORAGE_DIR)
+    for harness in build_harness(settings):
+        yield harness.client, harness.engine
 
 
 def test_upload_valid_csv(test_app_and_client: tuple[TestClient, AsyncEngine]) -> None:
@@ -159,8 +143,6 @@ def test_file_persisted_to_disk_and_checksum_verified_original_1(
 ) -> None:
     import hashlib
 
-    from app.services.dataset import resolve_storage_path
-
     client, _ = test_app_and_client
     test_content = b"col1,col2\n100,abc\n200,def\n"
     expected_hash = hashlib.sha256(test_content).hexdigest()
@@ -174,7 +156,9 @@ def test_file_persisted_to_disk_and_checksum_verified_original_1(
     dataset_id = resp.json()["id"]
 
     # Verify storage path exists and matches content
-    storage_path = resolve_storage_path(f"datasets/{dataset_id}/verified_data.csv")
+    storage_path = LocalObjectStorage(STORAGE_DIR).path_for(
+        f"ws/{DEFAULT_WORKSPACE_ID}/datasets/{dataset_id}/verified_data.csv"
+    )
     assert storage_path.is_file()
     assert storage_path.read_bytes() == test_content
     assert resp.json()["checksum_sha256"] == expected_hash
@@ -184,13 +168,9 @@ def test_file_persisted_to_disk_and_checksum_verified_original_1(
 
 
 def test_path_traversal_rejected_original_1() -> None:
-    from app.core.errors import AppError
-    from app.services.dataset import resolve_storage_path
-
-    with pytest.raises(AppError) as exc_info:
-        resolve_storage_path("../../../etc/passwd")
-    assert exc_info.value.code == "path_traversal"
-    assert exc_info.value.status_code == 400
+    with pytest.raises(StorageError) as exc_info:
+        LocalObjectStorage(STORAGE_DIR).path_for("../../../etc/passwd")
+    assert exc_info.value.code == "invalid_storage_key"
 
 
 def test_schema_profiling_rich_types_original_1(
@@ -235,8 +215,6 @@ def test_file_persisted_to_disk_and_checksum_verified(
 ) -> None:
     import hashlib
 
-    from app.services.dataset import resolve_storage_path
-
     client, _ = test_app_and_client
     test_content = b"col1,col2\n100,abc\n200,def\n"
     expected_hash = hashlib.sha256(test_content).hexdigest()
@@ -250,7 +228,9 @@ def test_file_persisted_to_disk_and_checksum_verified(
     dataset_id = resp.json()["id"]
 
     # Verify storage path exists and matches content
-    storage_path = resolve_storage_path(f"datasets/{dataset_id}/verified_data.csv")
+    storage_path = LocalObjectStorage(STORAGE_DIR).path_for(
+        f"ws/{DEFAULT_WORKSPACE_ID}/datasets/{dataset_id}/verified_data.csv"
+    )
     assert storage_path.is_file()
     assert storage_path.read_bytes() == test_content
     assert resp.json()["checksum_sha256"] == expected_hash
@@ -260,13 +240,9 @@ def test_file_persisted_to_disk_and_checksum_verified(
 
 
 def test_path_traversal_rejected() -> None:
-    from app.core.errors import AppError
-    from app.services.dataset import resolve_storage_path
-
-    with pytest.raises(AppError) as exc_info:
-        resolve_storage_path("../../../etc/passwd")
-    assert exc_info.value.code == "path_traversal"
-    assert exc_info.value.status_code == 400
+    with pytest.raises(StorageError) as exc_info:
+        LocalObjectStorage(STORAGE_DIR).path_for("../../../etc/passwd")
+    assert exc_info.value.code == "invalid_storage_key"
 
 
 def test_schema_profiling_rich_types(

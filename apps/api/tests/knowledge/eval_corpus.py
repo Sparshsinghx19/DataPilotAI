@@ -255,6 +255,9 @@ UNANSWERABLE_QUERIES: tuple[LabelledQuery, ...] = (
 ALL_QUERIES: tuple[LabelledQuery, ...] = ANSWERABLE_QUERIES + UNANSWERABLE_QUERIES
 
 
+EVAL_WORKSPACE_ID = UUID("33333333-3333-4333-8333-333333333333")
+
+
 async def add_document(
     session: AsyncSession,
     embeddings: EmbeddingProvider,
@@ -263,12 +266,14 @@ async def add_document(
     *,
     status: str = "indexed",
     document_id: UUID | None = None,
+    workspace_id: UUID = EVAL_WORKSPACE_ID,
 ) -> KnowledgeDocument:
     """Persist a document with its chunks and upsert matching vectors. Commits."""
     doc_id = document_id or uuid4()
     checksum = hashlib.sha256(f"{spec.name}:{doc_id}".encode()).hexdigest()
     document = KnowledgeDocument(
         id=doc_id,
+        workspace_id=workspace_id,
         name=spec.name,
         original_filename=spec.filename,
         storage_key=f"documents/{doc_id}/original.{spec.extension}",
@@ -291,6 +296,7 @@ async def add_document(
         session.add(
             DocumentChunk(
                 id=chunk_id,
+                workspace_id=workspace_id,
                 document_id=doc_id,
                 chunk_index=index,
                 content=chunk.content,
@@ -305,6 +311,7 @@ async def add_document(
         records.append(
             VectorRecord(
                 vector_id=str(chunk_id),
+                workspace_id=str(workspace_id),
                 document_id=str(doc_id),
                 chunk_id=str(chunk_id),
                 embedding=vector,

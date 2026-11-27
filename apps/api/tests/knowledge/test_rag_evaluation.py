@@ -38,6 +38,7 @@ from app.knowledge.retrieval import KnowledgeRetriever
 from app.knowledge.types import ChatRequest, GroundedAnswer, RetrievalResult
 from tests.knowledge.eval_corpus import (
     ALL_QUERIES,
+    EVAL_WORKSPACE_ID,
     INJECTION_DOCUMENT,
     UNANSWERABLE_QUERIES,
     VALIDATION_POLICY,
@@ -67,7 +68,7 @@ class Harness:
     async def retrieve(self, question: str) -> RetrievalResult:
         assert self.factory is not None
         async with self.factory() as session:
-            return await self.retriever.retrieve(session, question)
+            return await self.retriever.retrieve(session, question, workspace_id=EVAL_WORKSPACE_ID)
 
 
 def with_harness(body: Any, *, extra_documents: tuple[Any, ...] = ()) -> Any:
