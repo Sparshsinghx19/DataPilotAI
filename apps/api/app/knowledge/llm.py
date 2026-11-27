@@ -1,0 +1,231 @@
+"""OpenAI-compatible chat-completions provider (Ollama, vLLM, LM Studio, hosted APIs).
+
+Only this module talks to the LLM over HTTP; services depend on the ``LLMProvider`` protocol.
+Logs carry model, status, latency, token counts and retry attempts only: never prompts,
+responses, headers or credentials. Error messages never include upstream response bodies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+import httpx2
+from pydantic import SecretStr
+
+from app.core.config import Settings
+from app.knowledge.types import ChatRequest, ChatResult, LLMError
+
+logger = logging.getLogger(__name__)
+
+RETRYABLE_STATUS = frozenset({502, 503, 504})
+HEALTH_CHECK_TIMEOUT_SECONDS = 5.0
+BACKOFF_BASE_SECONDS = 0.5
+# Indirection so tests can replace the backoff sleep without touching the global asyncio.
+_sleep = asyncio.sleep
+
+
+def _optional_int(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+class OpenAICompatibleProvider:
+    """``LLMProvider`` over ``POST {base_url}/chat/completions`` (non-streaming)."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str,
+        api_key: SecretStr | None,
+        timeout_seconds: float,
+        max_retries: int,
+        client: httpx2.AsyncClient | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._model = model
+        self._api_key = api_key
+        self._timeout_seconds = timeout_seconds
+        self._max_retries = max(0, max_retries)
+        self._owns_client = client is None
+        self._client = client or httpx2.AsyncClient(
+            timeout=httpx2.Timeout(timeout_seconds), follow_redirects=False
+        )
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self._api_key is not None:
+            headers["Authorization"] = f"Bearer {self._api_key.get_secret_value()}"
+        return headers
+
+    async def complete(self, request: ChatRequest) -> ChatResult:
+        payload = {
+            "model": self._model,
+            "messages": [{"role": m.role, "content": m.content} for m in request.messages],
+            "temperature": request.temperature,
+            "max_tokens": request.max_tokens,
+            "stream": False,
+        }
+        url = f"{self._base_url}/chat/completions"
+        attempts = self._max_retries + 1
+        start = time.perf_counter()
+        response: httpx2.Response | None = None
+
+        for attempt in range(1, attempts + 1):
+            retryable_code: str | None = None
+            try:
+                response = await self._client.post(
+                    url,
+                    json=payload,
+                    headers=self._headers(),
+                    timeout=httpx2.Timeout(self._timeout_seconds),
+                    follow_redirects=False,
+                )
+            except httpx2.ConnectTimeout:
+                retryable_code = "llm_timeout"
+            except httpx2.TimeoutException as exc:
+                self._log_failure("timeout", None, start, attempt)
+                raise LLMError("llm_timeout", "The language model timed out.") from exc
+            except httpx2.ConnectError:
+                retryable_code = "llm_unavailable"
+            except httpx2.HTTPError as exc:
+                self._log_failure("transport_error", None, start, attempt)
+                raise LLMError("llm_unavailable", "The language model is unavailable.") from exc
+            else:
+                if response.status_code in RETRYABLE_STATUS:
+                    retryable_code = "llm_unavailable"
+
+            if retryable_code is None:
+                break
+            if attempt >= attempts:
+                status = response.status_code if response is not None else None
+                self._log_failure("retries_exhausted", status, start, attempt)
+                message = (
+                    "The language model timed out."
+                    if retryable_code == "llm_timeout"
+                    else "The language model is unavailable."
+                )
+                raise LLMError(retryable_code, message)
+            response = None
+            logger.warning(
+                "knowledge.llm.retry",
+                extra={"model": self._model, "attempt": attempt, "max_attempts": attempts},
+            )
+            await _sleep(BACKOFF_BASE_SECONDS * (2 ** (attempt - 1)))
+
+        if response is None:  # pragma: no cover - loop always sets or raises
+            raise LLMError("llm_unavailable", "The language model is unavailable.")
+
+        status = response.status_code
+        if status == 429:
+            self._log_failure("rate_limited", status, start, attempt)
+            raise LLMError("llm_rate_limited", "The language model is rate limited.")
+        if status in (401, 403):
+            self._log_failure("auth_failed", status, start, attempt)
+            raise LLMError("llm_auth_failed", "The language model rejected the credentials.")
+        if not 200 <= status < 300:  # includes 3xx: redirects are never followed
+            self._log_failure("http_error", status, start, attempt)
+            raise LLMError("llm_unavailable", "The language model is unavailable.")
+
+        result = self._parse(response, start)
+        logger.info(
+            "knowledge.llm.completed",
+            extra={
+                "model": self._model,
+                "status_code": status,
+                "latency_ms": result.latency_ms,
+                "prompt_tokens": result.prompt_tokens,
+                "completion_tokens": result.completion_tokens,
+                "finish_reason": result.finish_reason,
+                "attempts": attempt,
+            },
+        )
+        return result
+
+    def _parse(self, response: httpx2.Response, start: float) -> ChatResult:
+        invalid = LLMError("llm_invalid_response", "The language model returned an invalid reply.")
+        try:
+            data: Any = response.json()
+        except ValueError as exc:
+            self._log_failure("invalid_json", response.status_code, start, None)
+            raise invalid from exc
+        try:
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            self._log_failure("missing_content", response.status_code, start, None)
+            raise invalid from exc
+        if not isinstance(content, str) or not content.strip():
+            self._log_failure("empty_content", response.status_code, start, None)
+            raise invalid
+
+        usage = data.get("usage") if isinstance(data, dict) else None
+        usage = usage if isinstance(usage, dict) else {}
+        finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+        model = data.get("model")
+        return ChatResult(
+            content=content.strip(),
+            model=model if isinstance(model, str) and model else self._model,
+            latency_ms=round((time.perf_counter() - start) * 1000, 3),
+            prompt_tokens=_optional_int(usage.get("prompt_tokens")),
+            completion_tokens=_optional_int(usage.get("completion_tokens")),
+            finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+        )
+
+    def _log_failure(
+        self, reason: str, status_code: int | None, start: float, attempts: int | None
+    ) -> None:
+        logger.warning(
+            "knowledge.llm.failed",
+            extra={
+                "model": self._model,
+                "reason": reason,
+                "status_code": status_code,
+                "latency_ms": round((time.perf_counter() - start) * 1000, 3),
+                "attempts": attempts,
+            },
+        )
+
+    async def health_check(self) -> None:
+        timeout = min(HEALTH_CHECK_TIMEOUT_SECONDS, self._timeout_seconds)
+        try:
+            response = await self._client.get(
+                f"{self._base_url}/models",
+                headers=self._headers(),
+                timeout=httpx2.Timeout(timeout),
+                follow_redirects=False,
+            )
+        except httpx2.HTTPError as exc:
+            logger.warning("knowledge.llm.health_failed", extra={"model": self._model})
+            raise LLMError("llm_unavailable", "The language model is unavailable.") from exc
+        if response.status_code >= 400:
+            logger.warning(
+                "knowledge.llm.health_failed",
+                extra={"model": self._model, "status_code": response.status_code},
+            )
+            raise LLMError("llm_unavailable", "The language model is unavailable.")
+
+
+def create_llm_provider(settings: Settings) -> OpenAICompatibleProvider | None:
+    """Build the configured provider, or None when no LLM is configured."""
+    if settings.llm_base_url is None:
+        return None
+    return OpenAICompatibleProvider(
+        base_url=settings.llm_base_url,
+        model=settings.llm_model,
+        api_key=settings.llm_api_key,
+        timeout_seconds=settings.llm_timeout_seconds,
+        max_retries=settings.llm_max_retries,
+    )

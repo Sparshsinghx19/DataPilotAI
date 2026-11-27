@@ -1,0 +1,328 @@
+"""Tests for the OpenAI-compatible LLM provider using httpx2.MockTransport (no network)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable
+from typing import Any
+
+import httpx2
+import pytest
+from pydantic import SecretStr
+
+from app.knowledge import llm as llm_module
+from app.knowledge.llm import OpenAICompatibleProvider, create_llm_provider
+from app.knowledge.types import ChatMessage, ChatRequest, LLMError
+from tests.conftest import make_settings
+
+BASE = "http://llm.test/v1"
+PROMPT_SECRET = "PROMPT-SENTINEL-7731"
+REQUEST = ChatRequest(
+    messages=[
+        ChatMessage(role="system", content="system rules"),
+        ChatMessage(role="user", content=f"question {PROMPT_SECRET}"),
+    ],
+    temperature=0.1,
+    max_tokens=64,
+)
+
+Handler = Callable[[httpx2.Request], httpx2.Response]
+
+
+def ok_body(content: str = "Answer [S1]", **extra: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "model": "echo-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+    }
+    body.update(extra)
+    return body
+
+
+@pytest.fixture(autouse=True)
+def no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    delays: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr(llm_module, "_sleep", fake_sleep)
+    return delays
+
+
+def make_provider(
+    handler: Handler, *, api_key: str | None = None, max_retries: int = 1
+) -> OpenAICompatibleProvider:
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    return OpenAICompatibleProvider(
+        base_url=BASE + "/",
+        model="test-model",
+        api_key=SecretStr(api_key) if api_key else None,
+        timeout_seconds=10,
+        max_retries=max_retries,
+        client=client,
+    )
+
+
+def run(provider: OpenAICompatibleProvider, coro_factory: Callable[[], Any]) -> Any:
+    async def main() -> Any:
+        try:
+            return await coro_factory()
+        finally:
+            await provider.aclose()
+
+    return asyncio.run(main())
+
+
+def complete(provider: OpenAICompatibleProvider) -> Any:
+    return run(provider, lambda: provider.complete(REQUEST))
+
+
+def test_success_parses_response_and_payload() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json=ok_body("  Answer [S1]  "))
+
+    provider = make_provider(handler)
+    result = complete(provider)
+    assert result.content == "Answer [S1]"
+    assert result.model == "echo-model"
+    assert (result.prompt_tokens, result.completion_tokens) == (12, 3)
+    assert result.finish_reason == "stop"
+    assert result.latency_ms >= 0
+    assert provider.model == "test-model"
+
+    (request,) = seen
+    assert request.method == "POST"
+    assert str(request.url) == f"{BASE}/chat/completions"
+    payload = json.loads(request.content)
+    assert payload == {
+        "model": "test-model",
+        "messages": [
+            {"role": "system", "content": "system rules"},
+            {"role": "user", "content": f"question {PROMPT_SECRET}"},
+        ],
+        "temperature": 0.1,
+        "max_tokens": 64,
+        "stream": False,
+    }
+
+
+def test_missing_usage_is_tolerated() -> None:
+    body = ok_body()
+    del body["usage"]
+    del body["model"]
+    provider = make_provider(lambda r: httpx2.Response(200, json=body))
+    result = complete(provider)
+    assert result.prompt_tokens is None
+    assert result.completion_tokens is None
+    assert result.model == "test-model"
+
+
+def test_authorization_header_only_when_key_set() -> None:
+    headers: list[str | None] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        headers.append(request.headers.get("authorization"))
+        return httpx2.Response(200, json=ok_body())
+
+    complete(make_provider(handler, api_key="sk-test-123"))
+    complete(make_provider(handler))
+    assert headers == ["Bearer sk-test-123", None]
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (429, "llm_rate_limited"),
+        (401, "llm_auth_failed"),
+        (403, "llm_auth_failed"),
+        (400, "llm_unavailable"),
+        (404, "llm_unavailable"),
+        (500, "llm_unavailable"),
+    ],
+)
+def test_error_statuses_map_without_retry(status: int, code: str) -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        return httpx2.Response(status, text=f"upstream body {PROMPT_SECRET}")
+
+    with pytest.raises(LLMError) as info:
+        complete(make_provider(handler, max_retries=3))
+    assert info.value.code == code
+    assert len(calls) == 1
+    assert PROMPT_SECRET not in str(info.value)
+    assert "upstream body" not in str(info.value)
+
+
+def test_503_retried_then_success(no_sleep: list[float]) -> None:
+    responses = [httpx2.Response(503), httpx2.Response(502), httpx2.Response(200, json=ok_body())]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return responses.pop(0)
+
+    result = complete(make_provider(handler, max_retries=2))
+    assert result.content == "Answer [S1]"
+    assert no_sleep == [0.5, 1.0]
+
+
+def test_503_exhausted() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        return httpx2.Response(503)
+
+    with pytest.raises(LLMError) as info:
+        complete(make_provider(handler, max_retries=1))
+    assert info.value.code == "llm_unavailable"
+    assert len(calls) == 2
+
+
+def test_connect_error_retried_then_unavailable() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        raise httpx2.ConnectError("refused", request=request)
+
+    with pytest.raises(LLMError) as info:
+        complete(make_provider(handler, max_retries=2))
+    assert info.value.code == "llm_unavailable"
+    assert len(calls) == 3
+
+
+def test_connect_error_then_success() -> None:
+    state = {"n": 0}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        state["n"] += 1
+        if state["n"] == 1:
+            raise httpx2.ConnectError("refused", request=request)
+        return httpx2.Response(200, json=ok_body())
+
+    assert complete(make_provider(handler)).content == "Answer [S1]"
+
+
+def test_read_timeout_not_retried() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        raise httpx2.ReadTimeout("slow", request=request)
+
+    with pytest.raises(LLMError) as info:
+        complete(make_provider(handler, max_retries=3))
+    assert info.value.code == "llm_timeout"
+    assert len(calls) == 1
+
+
+def test_connect_timeout_retried_then_timeout() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        raise httpx2.ConnectTimeout("slow connect", request=request)
+
+    with pytest.raises(LLMError) as info:
+        complete(make_provider(handler, max_retries=1))
+    assert info.value.code == "llm_timeout"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx2.Response(200, text="not json"),
+        httpx2.Response(200, json={"choices": []}),
+        httpx2.Response(200, json={"choices": [{"message": {}}]}),
+        httpx2.Response(200, json={"choices": [{"message": {"content": None}}]}),
+        httpx2.Response(200, json={"choices": [{"message": {"content": "   "}}]}),
+        httpx2.Response(200, json=["unexpected"]),
+    ],
+)
+def test_invalid_responses(response: httpx2.Response) -> None:
+    with pytest.raises(LLMError) as info:
+        complete(make_provider(lambda r: response))
+    assert info.value.code == "llm_invalid_response"
+
+
+def test_redirects_not_followed() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(302, headers={"location": "http://evil.test/steal"})
+
+    with pytest.raises(LLMError) as info:
+        complete(make_provider(handler))
+    assert info.value.code == "llm_unavailable"
+
+
+def test_health_check_success_and_failure() -> None:
+    seen: list[str] = []
+
+    def healthy(request: httpx2.Request) -> httpx2.Response:
+        seen.append(f"{request.method} {request.url}")
+        return httpx2.Response(200, json={"data": []})
+
+    provider = make_provider(healthy)
+    run(provider, provider.health_check)
+    assert seen == [f"GET {BASE}/models"]
+
+    failing = make_provider(lambda r: httpx2.Response(500))
+    with pytest.raises(LLMError) as info:
+        run(failing, failing.health_check)
+    assert info.value.code == "llm_unavailable"
+
+    def refused(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("refused", request=request)
+
+    down = make_provider(refused)
+    with pytest.raises(LLMError) as info2:
+        run(down, down.health_check)
+    assert info2.value.code == "llm_unavailable"
+
+
+def test_logs_never_contain_prompt_response_or_key(caplog: pytest.LogCaptureFixture) -> None:
+    responses = [
+        httpx2.Response(503),
+        httpx2.Response(200, json=ok_body(f"reply {PROMPT_SECRET}-RESP")),
+    ]
+    with caplog.at_level(logging.DEBUG):
+        complete(make_provider(lambda r: responses.pop(0), api_key="sk-very-secret"))
+        with pytest.raises(LLMError):
+            complete(make_provider(lambda r: httpx2.Response(401, text=PROMPT_SECRET)))
+    llm_records = [r for r in caplog.records if r.name == "app.knowledge.llm"]
+    assert llm_records
+    dumped = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
+    assert PROMPT_SECRET not in dumped
+    assert "sk-very-secret" not in dumped
+    assert "system rules" not in dumped
+
+
+def test_owned_client_is_closed() -> None:
+    provider = OpenAICompatibleProvider(
+        base_url=BASE, model="m", api_key=None, timeout_seconds=5, max_retries=0
+    )
+    asyncio.run(provider.aclose())
+    assert provider._client.is_closed
+
+
+def test_create_llm_provider() -> None:
+    assert create_llm_provider(make_settings(llm_base_url=None)) is None
+    provider = create_llm_provider(
+        make_settings(llm_base_url="http://localhost:11434/v1", llm_model="qwen")
+    )
+    assert isinstance(provider, OpenAICompatibleProvider)
+    assert provider.model == "qwen"
+    asyncio.run(provider.aclose())

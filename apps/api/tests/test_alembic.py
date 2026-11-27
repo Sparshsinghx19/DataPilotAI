@@ -1,0 +1,99 @@
+"""Tests for Alembic configuration, metadata registration, and migrations."""
+
+from io import StringIO
+from pathlib import Path
+
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+from alembic import command
+from app.models import Base
+
+
+def get_alembic_config() -> Config:
+    api_dir = Path(__file__).resolve().parents[1]
+    ini_path = api_dir / "alembic.ini"
+    cfg = Config(str(ini_path))
+    cfg.set_main_option("script_location", str(api_dir / "alembic"))
+    return cfg
+
+
+def test_alembic_config_points_to_valid_script_location() -> None:
+    cfg = get_alembic_config()
+    script_dir = ScriptDirectory.from_config(cfg)
+    assert script_dir is not None
+    assert Path(script_dir.dir).is_dir()
+
+
+def test_alembic_metadata_contains_datasets_table() -> None:
+    assert "datasets" in Base.metadata.tables
+    table = Base.metadata.tables["datasets"]
+    col_names = {col.name for col in table.columns}
+    expected_cols = {
+        "id",
+        "name",
+        "original_filename",
+        "storage_key",
+        "file_extension",
+        "content_type",
+        "file_size_bytes",
+        "checksum_sha256",
+        "row_count",
+        "column_count",
+        "schema_metadata",
+        "quality_metadata",
+        "created_at",
+        "updated_at",
+    }
+    assert expected_cols.issubset(col_names)
+
+
+def test_migration_revisions_discoverable_and_valid() -> None:
+    cfg = get_alembic_config()
+    script_dir = ScriptDirectory.from_config(cfg)
+    head_rev = script_dir.get_current_head()
+    assert head_rev == "0002"
+
+    knowledge = script_dir.get_revision("0002")
+    assert knowledge is not None
+    assert knowledge.down_revision == "0001"
+
+    revision = script_dir.get_revision("0001")
+    assert revision is not None
+    assert revision.down_revision is None
+    assert hasattr(revision.module, "upgrade")
+    assert hasattr(revision.module, "downgrade")
+    assert callable(revision.module.upgrade)
+    assert callable(revision.module.downgrade)
+
+
+def test_alembic_offline_upgrade_and_downgrade_sql() -> None:
+    upgrade_buffer = StringIO()
+    cfg = get_alembic_config()
+    cfg.stdout = upgrade_buffer
+
+    command.upgrade(cfg, "head", sql=True)
+    upgrade_out = upgrade_buffer.getvalue()
+    assert "CREATE TABLE datasets" in upgrade_out
+    assert "storage_key VARCHAR(512)" in upgrade_out
+    assert "JSONB" in upgrade_out
+    assert "ix_datasets_name" in upgrade_out
+    for table in (
+        "knowledge_documents",
+        "document_chunks",
+        "knowledge_conversations",
+        "knowledge_messages",
+    ):
+        assert f"CREATE TABLE {table}" in upgrade_out
+    assert "uq_knowledge_documents_checksum_sha256" in upgrade_out
+    assert "ON DELETE CASCADE" in upgrade_out
+    assert "ck_knowledge_documents_status_valid" in upgrade_out
+
+    downgrade_buffer = StringIO()
+    cfg.stdout = downgrade_buffer
+    command.downgrade(cfg, "0002:base", sql=True)
+    downgrade_out = downgrade_buffer.getvalue()
+    assert "DROP TABLE datasets" in downgrade_out
+    assert "DROP TABLE knowledge_messages" in downgrade_out
+    assert "DROP TABLE knowledge_documents" in downgrade_out
+    assert "DROP INDEX ix_datasets_name" in downgrade_out
