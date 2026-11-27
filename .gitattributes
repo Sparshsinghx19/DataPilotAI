@@ -1,0 +1,7 @@
+# Normalise line endings; shell scripts and container files must stay LF on Windows checkouts.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.ico binary
+*.pdf binary
