@@ -1,5 +1,6 @@
 import { AlertCircle } from "lucide-react";
 
+import { QuotaHint } from "@/components/account/quota-hint";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
@@ -41,6 +42,7 @@ export function ErrorNotice({
       <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
       <div className="min-w-0 flex-1 space-y-1">
         <p className="font-medium break-words">{errorMessage(error, fallback)}</p>
+        <QuotaHint error={error} />
         {children}
         {requestId ? (
           <p className="font-mono text-[11px] text-muted-foreground break-all">

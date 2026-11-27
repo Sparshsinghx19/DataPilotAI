@@ -1,22 +1,12 @@
-import { ApiError, apiRequest } from "@/lib/api/client";
+import { ApiError, apiRequest, isErrorResponse, sessionHeaders, toApiError } from "@/lib/api/client";
 import type {
   Dataset,
   DatasetListResponse,
   DatasetPreviewResponse,
   DatasetQualityResponse,
   DatasetSchemaResponse,
-  ErrorResponse,
 } from "@/lib/api/types";
 import { publicConfig } from "@/lib/config";
-
-function isErrorResponse(body: unknown): body is ErrorResponse {
-  return (
-    typeof body === "object" &&
-    body !== null &&
-    "error" in body &&
-    typeof (body as ErrorResponse).error?.code === "string"
-  );
-}
 
 export function listDatasets(
   params?: { limit?: number; offset?: number },
@@ -66,8 +56,10 @@ export async function uploadDataset(file: File, name?: string): Promise<Dataset>
     response = await fetch(url, {
       method: "POST",
       body: formData,
+      credentials: "include",
       headers: {
         Accept: "application/json",
+        ...sessionHeaders("POST"),
       },
       signal: timeoutSignal,
     });
@@ -97,8 +89,7 @@ export async function uploadDataset(file: File, name?: string): Promise<Dataset>
     return body as Dataset;
   }
   if (isErrorResponse(body)) {
-    const { code, message, request_id, details } = body.error;
-    throw new ApiError(message, code, response.status, request_id ?? requestId, details);
+    throw toApiError(response.status, body, requestId);
   }
   throw new ApiError(`Unexpected API response (${response.status}).`, "http_error", response.status, requestId);
 }

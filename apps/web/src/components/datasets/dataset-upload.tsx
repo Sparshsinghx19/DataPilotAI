@@ -5,6 +5,7 @@ import { AlertCircle, CheckCircle2, FileUp, Loader2, UploadCloud } from "lucide-
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { QuotaHint } from "@/components/account/quota-hint";
 import { ApiError } from "@/lib/api/client";
 import { uploadDataset } from "@/lib/api/datasets";
 import type { Dataset } from "@/lib/api/types";
@@ -161,6 +162,7 @@ export function DatasetUpload({ onSuccess, className }: DatasetUploadProps) {
                 <p className="font-medium">
                   {typeof error === "string" ? error : error.message}
                 </p>
+                <QuotaHint error={error} />
                 {typeof error !== "string" && error.requestId && (
                   <p className="mt-1 text-muted-foreground font-mono">
                     Request ID: {error.requestId}

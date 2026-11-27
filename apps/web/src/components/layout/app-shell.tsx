@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Layers } from "lucide-react";
 
+import { UserMenu } from "@/components/auth/user-menu";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 
 function Brand() {
@@ -24,12 +25,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="flex-1 overflow-y-auto p-3">
           <SidebarNav />
         </div>
+        <div className="border-t p-3">
+          <UserMenu />
+        </div>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="bg-sidebar border-b px-4 pt-3 md:hidden">
-          <div className="mb-2">
+          <div className="mb-2 flex items-center justify-between gap-2">
             <Brand />
+            <UserMenu compact />
           </div>
           <SidebarNav orientation="horizontal" />
         </header>

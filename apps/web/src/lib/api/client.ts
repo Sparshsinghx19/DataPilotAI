@@ -1,5 +1,30 @@
 import { publicConfig } from "@/lib/config";
+import { getActiveWorkspaceId, notifySessionExpired, sessionAllowsRequests } from "@/lib/api/session";
 import type { ErrorDetail, ErrorResponse } from "@/lib/api/types";
+
+/** CSRF guard header the API requires on every POST/PUT/PATCH/DELETE. Not a secret. */
+export const CLIENT_HEADER = { "X-DataPilot-Client": "web" } as const;
+const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const AUTH_EXEMPT_PREFIXES = ["/api/v1/auth/", "/api/v1/health/"];
+
+/**
+ * Headers every API call carries: CSRF guard on unsafe methods and the active workspace.
+ * The API re-checks workspace membership server-side; this header is only a selection.
+ */
+export function sessionHeaders(method: string | undefined): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (UNSAFE_METHODS.has((method ?? "GET").toUpperCase())) Object.assign(headers, CLIENT_HEADER);
+  const workspaceId = getActiveWorkspaceId();
+  if (workspaceId) headers["X-Workspace-Id"] = workspaceId;
+  return headers;
+}
+
+/** Shared handling for a parsed error envelope: an ended session triggers the sign-in flow. */
+export function toApiError(status: number, body: ErrorResponse, fallbackRequestId: string | null): ApiError {
+  const { code, message, request_id, details } = body.error;
+  if (status === 401 && code === "unauthenticated") notifySessionExpired();
+  return new ApiError(message, code, status, request_id ?? fallbackRequestId, details);
+}
 
 /** Raised for any failed API call: HTTP error envelope, unreachable API, or malformed body. */
 export class ApiError extends Error {
@@ -21,7 +46,7 @@ export interface ApiRequestOptions extends RequestInit {
   timeoutMs?: number;
 }
 
-function isErrorResponse(body: unknown): body is ErrorResponse {
+export function isErrorResponse(body: unknown): body is ErrorResponse {
   return (
     typeof body === "object" &&
     body !== null &&
@@ -32,6 +57,13 @@ function isErrorResponse(body: unknown): body is ErrorResponse {
 
 export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const { acceptStatuses = [], timeoutMs = 10_000, headers, ...init } = options;
+  // Data calls wait for the initial session check; auth and health calls never do.
+  if (
+    !AUTH_EXEMPT_PREFIXES.some((prefix) => path.startsWith(prefix)) &&
+    !(await sessionAllowsRequests())
+  ) {
+    throw new ApiError("Authentication required.", "unauthenticated", 401);
+  }
   const url = `${publicConfig.apiBaseUrl}${path}`;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
 
@@ -39,7 +71,9 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   try {
     response = await fetch(url, {
       ...init,
-      headers: { Accept: "application/json", ...headers },
+      // The session is an HttpOnly cookie on the API origin.
+      credentials: "include",
+      headers: { Accept: "application/json", ...sessionHeaders(init.method), ...headers },
       signal: init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal,
     });
   } catch (cause) {
@@ -67,8 +101,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
     return body as T;
   }
   if (isErrorResponse(body)) {
-    const { code, message, request_id, details } = body.error;
-    throw new ApiError(message, code, response.status, request_id ?? requestId, details);
+    throw toApiError(response.status, body, requestId);
   }
   throw new ApiError(`Unexpected API response (${response.status}).`, "http_error", response.status, requestId);
 }
