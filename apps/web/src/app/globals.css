@@ -128,3 +128,47 @@
     @apply font-sans;
   }
 }
+/* Syntax highlighting for generated code (highlight.js token classes). */
+.hljs-keyword,
+.hljs-built_in,
+.hljs-literal {
+  color: oklch(0.5 0.17 290);
+}
+.hljs-string,
+.hljs-symbol {
+  color: oklch(0.5 0.13 150);
+}
+.hljs-number {
+  color: oklch(0.55 0.15 50);
+}
+.hljs-comment,
+.hljs-meta {
+  color: oklch(0.55 0.02 260);
+  font-style: italic;
+}
+.hljs-title,
+.hljs-function .hljs-title,
+.hljs-attr {
+  color: oklch(0.5 0.14 250);
+}
+.dark .hljs-keyword,
+.dark .hljs-built_in,
+.dark .hljs-literal {
+  color: oklch(0.78 0.12 290);
+}
+.dark .hljs-string,
+.dark .hljs-symbol {
+  color: oklch(0.8 0.12 150);
+}
+.dark .hljs-number {
+  color: oklch(0.8 0.12 60);
+}
+.dark .hljs-comment,
+.dark .hljs-meta {
+  color: oklch(0.65 0.02 260);
+}
+.dark .hljs-title,
+.dark .hljs-function .hljs-title,
+.dark .hljs-attr {
+  color: oklch(0.8 0.1 250);
+}

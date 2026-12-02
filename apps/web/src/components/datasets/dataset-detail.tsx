@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, Copy, Database, FileSpreadsheet, Loader2, Table2 } from "lucide-react";
+import { ArrowLeft, Check, Copy, Database, FileSpreadsheet, Loader2, Sparkles, Table2 } from "lucide-react";
 
+import { DatasetIntelligence } from "@/components/intelligence/dataset-intelligence";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -25,7 +26,7 @@ interface DatasetDetailProps {
   onBack: () => void;
 }
 
-type TabType = "preview" | "schema" | "quality";
+type TabType = "preview" | "schema" | "quality" | "intelligence";
 
 export function DatasetDetail({ dataset, onBack }: DatasetDetailProps) {
   const [activeTab, setActiveTab] = useState<TabType>("preview");
@@ -154,7 +155,7 @@ export function DatasetDetail({ dataset, onBack }: DatasetDetailProps) {
 
       {/* Tabs */}
       <div className="border-b border-border">
-        <div className="flex gap-4">
+        <div className="flex gap-4 overflow-x-auto">
           <button
             onClick={() => setActiveTab("preview")}
             className={`pb-2.5 text-sm font-medium border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
@@ -188,6 +189,17 @@ export function DatasetDetail({ dataset, onBack }: DatasetDetailProps) {
             <Check className="size-4" />
             <span>Data Quality</span>
           </button>
+          <button
+            onClick={() => setActiveTab("intelligence")}
+            className={`pb-2.5 text-sm font-medium border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
+              activeTab === "intelligence"
+                ? "border-primary text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Sparkles className="size-4" />
+            <span>Intelligence</span>
+          </button>
         </div>
       </div>
 
@@ -207,6 +219,7 @@ export function DatasetDetail({ dataset, onBack }: DatasetDetailProps) {
           {activeTab === "preview" && preview && <DatasetPreviewTable preview={preview} />}
           {activeTab === "schema" && schema && <DatasetSchemaTable columns={schema.columns} />}
           {activeTab === "quality" && quality && <DatasetQualityView quality={quality} />}
+          {activeTab === "intelligence" && <DatasetIntelligence datasetId={dataset.id} />}
         </div>
       )}
     </div>
