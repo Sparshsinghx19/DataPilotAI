@@ -372,3 +372,60 @@ manual check for objects without a database row; credentials scoped to
 **Not verified**: a real cloud bucket (no credentials in this environment). The adapter is
 verified against moto: round trip, SSE, content type, private ACL, missing objects,
 unavailable bucket, temp-file cleanup and the full document/dataset API flow.
+
+---
+
+## 14. Pipeline planning in the tenancy model (M3, 2026-11-28)
+
+`pipelines` and `pipeline_versions` are tenant-owned (`workspace_id`, composite FK keeping each
+version in its pipeline's workspace, creator columns). Every route resolves the active workspace;
+foreign pipeline, dataset and document ids return 404; writes require owner/admin/member. Plans
+read only the caller's dataset profile and retrieve only the caller's indexed documents; policy
+citations are rebuilt from those retrieved chunks. Every model call (including corrections) is
+reserved and metered through `MeteredLLM` with `operation="pipeline_planning"` and counts
+against the AI rate limit and quotas. The P1 launch blockers in §12-§13 are unchanged.
+
+---
+
+## 15. Deployment modes and privacy-first planning (2026-11-28)
+
+**Objective.** Private enterprise deployment is the ultimate product goal, alongside this public
+SaaS edition, from one codebase (architecture D42):
+
+| Mode | Data leaving the customer boundary | Status |
+|------|------------------------------------|--------|
+| 1. Cloud SaaS | Approved dataset and document uploads, stored per workspace (§4-§6) | Implemented (M1-M2.5) |
+| 2. Privacy-first planning | Schemas, aggregate statistics and sanitized policy notes only; no records, no uploads | Implemented in M3 |
+| 3. Self-hosted enterprise | Nothing: private storage, retrieval, LLM inference and execution | M9 (packaging, SSO, governance); the seams below already exist |
+
+**Mode 2 controls (implemented).** A schema-only source (manual schema or `datapilot.schema.v1`
+metadata file) is validated strictly: unknown fields rejected, aggregates only, min/max only for
+numeric/date columns. It is tenant data like any other: it lives only in the caller's workspace
+rows (`pipeline_versions.dataset_snapshot`, `workspace_id` scoped, cross-workspace 404), never in
+object storage or the vector store. Schema-only pipelines cannot reference a dataset row
+(`CHECK` constraint, migration `0007`) and `bound_dataset_id()` refuses them, so no preview,
+compilation or execution path can read records for them. LLM context never includes records or
+sample values for any source; the exact context and a disclosure are available before planning
+(`POST /pipelines/context-preview`) and recorded per version (`planning.llm_context`). Policy
+notes are sanitized, capped, fenced and cited as `P#`, separate from retrieved `S#` evidence.
+Authentication, roles (viewers cannot plan), CSRF, AI rate limits, quotas and `MeteredLLM` apply
+unchanged; validation and preview make no model call.
+
+**Mode 3 seams (no new code needed now).** `LLM_BASE_URL` already targets any OpenAI-compatible
+server (Ollama, vLLM, a private gateway); `STORAGE_BACKEND` local or any S3-compatible store
+(MinIO); `VECTOR_BACKEND` behind the `VectorStore` Protocol (pgvector planned, P1); the M6 worker
+runs in the customer's own container runtime. Production config validation (§8) must accept
+private endpoints for self-hosted installs in M9 without weakening the SaaS checks.
+
+**Disclosure obligation.** The UI shows the provider, model and endpoint scope (from
+`GET /pipelines/planning-provider`) above *Generate*, before any inference, and the context
+preview returns the exact first request. Each version records what was actually sent
+(`planning.llm_context`, `prompt_sha256`, per-call block manifest covering revisions and
+corrections). Operators must still publish a privacy notice naming their provider before public
+launch; tracked with the P1 items.
+
+**Not a confidentiality guarantee.** Schema-only mode keeps records and sample values out of the
+prompt, but column names, descriptions, statistics, the requirement, policy notes and retrieved
+excerpts are transmitted and may themselves be confidential. Credential detection (reject typed
+text, redact retrieved excerpts) is pattern-based and best effort. Full confidentiality requires
+a self-hosted or contractually bound provider (mode 3 / M9).

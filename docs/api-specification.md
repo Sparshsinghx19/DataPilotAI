@@ -1,7 +1,7 @@
 # DataPilot AI — API Specification
 
 Status: health endpoints (M0), dataset endpoints (M1), document/knowledge endpoints (M2) and
-authentication/workspaces (M2.5) are **implemented**; everything under "Future modules" is **planned** and may change. Interactive docs: `http://localhost:8000/docs` (disabled when
+authentication/workspaces (M2.5) and pipeline planning (M3) are **implemented**; everything under "Future modules" is **planned** and may change. Interactive docs: `http://localhost:8000/docs` (disabled when
 `APP_ENV=production`).
 
 ## 1. Conventions
@@ -164,10 +164,131 @@ Other knowledge error codes (mapped in `app/api/knowledge_errors.py`): 400 `inva
 409 `embedding_model_mismatch`; 500 `storage_io_error`; 503 `vector_store_error`. `llm_*` codes
 are listed in the table above.
 
+## 5a. Pipelines [Implemented M3]
+
+All routes are workspace-scoped (foreign ids → 404). `POST` routes need a writer role (viewers
+→ 403), the CSRF header, and use the per-user AI rate-limit bucket; every model call is metered
+and quota-checked (`403 quota_exceeded`, `429 too_many_concurrent_operations`). Planning is
+synchronous: expect seconds to a few minutes on a local model.
+
+| Method and path | Request | Success | Errors |
+|-----------------|---------|---------|--------|
+| `GET /pipelines/planning-provider` | Any workspace role | `200` `PlanningProviderResponse`: `configured`, `provider`, `model`, `endpoint` (`scope`: `local`/`private`/`external`/`none`; `host` only when external), `structured_output`, `max_inference_attempts`, `max_output_tokens` | 401 |
+| `POST /pipelines/context-preview` | Same source fields as `PlanRequest`; `requirement` optional. Any workspace role; no inference, nothing stored | `200` `ContextPreviewResponse`: `source_kind`, `name`, `row_count`, normalised `columns[]`, `schema_fingerprint`, `dataset_context`, `disclosure` (provider, model, endpoint, fields sent per column, policy inputs, `also_sent`, `never_sent`, `caveat`). With `requirement`: `messages` (exact system + user messages of the first planning request), `prompt_sha256`, `policy_sources` | 404 `dataset_not_found`, `document_not_found`; 409 `document_not_indexed`; 422 `validation_error` (strict metadata validation; values never echoed), `policy_notes_too_long`, `unsupported_column_names`, `possible_credential` |
+| `POST /pipelines/plan` | `PlanRequest`: exactly one of `dataset_id` or `schema_source` (manual schema / `datapilot.schema.v1` metadata, see pipeline-specification §3.9), `requirement` (≤ `PIPELINE_REQUIREMENT_MAX_CHARS`), optional `document_ids` (≤ 20, indexed, own workspace), `use_policies` (default true), `policy_notes` (≤ 5 sanitized `{title, text}`, cited as `P#`), optional `failure_policy` (spec 1.1 quality section: `failure_policy`, `rejection_threshold_percent` 0–100 with ≤ 2 decimals for warn/fail modes only, `rejected_rows_output`; omitted → `reject_and_continue`) | `201` `PlanResponse` (`pipeline`, `version`) — version `status` is `valid`, `invalid` (validation failed after bounded attempts; draft kept, no hash) or `clarification_required` | 404 `dataset_not_found`, `document_not_found`; 409 `document_not_indexed`; 422 `requirement_too_long`, `unsupported_column_names`, `policy_notes_too_long`, `validation_error` (both or neither source, invalid metadata); 429; 502/503/504 `llm_*`; 503 `llm_not_configured` |
+| `GET /pipelines` | `limit` 1-100, `offset` | `200` `{items: PipelineSummary[], total, limit, offset}` (newest first) | 401 |
+| `GET /pipelines/{id}` | | `200` `{pipeline, latest}` | 404 `pipeline_not_found` |
+| `POST /pipelines/{id}/versions` | `ReviseRequest`: `base_version` (must equal the latest), `instruction` and/or `answers` (≤ 20 `{question_id, values[], custom?}` answering the base version's clarification questions; at least one of the two), optional `requirement`, `document_ids`, `use_policies`, `schema_source` (schema-only pipelines: replace the schema; omitted: the stored schema is reused), `policy_notes` (omitted: reuse the base version's notes) | `201` `PlanResponse` with version `base_version + 1`; changed/removed steps are flagged as `revision_changed_step`/`revision_removed_step` warnings | 404; 409 `version_conflict` (checked before inference and again under a row lock at write time), `dataset_unavailable`; 422 `source_kind_mismatch` (schema replacement on a dataset pipeline); same planning errors as above |
+| `GET /pipelines/{id}/versions` | | `200` `{items: PipelineVersionResponse[], total}` (newest first) | 404 |
+| `GET /pipelines/{id}/versions/{n}` | | `200` `PipelineVersionResponse` | 404 `version_not_found` |
+
+Planning, revision and preview reject typed text that looks like a credential with
+`422 possible_credential` (value not echoed). Versions carry `requires_review` (a revision
+removed or weakened a policy-backed constraint of its baseline and kept it after one correction;
+see pipeline-specification §3.8) and `planning.prompt_sha256`, `planning.calls[].messages[]`
+(per-call manifest), `planning.mandatory_baseline_version`, `planning.redacted_credentials`.
+
+**Statuses (M3.1).** `valid`, `invalid` (failed validation after bounded attempts; draft kept,
+no hash), `clarification_required` (no plan; questions attached) and `unsupported` (the
+requirement needs operations outside the allowlist; reasons in `planning.unsupported_reasons`,
+no plan).
+
+**Clarification.** `clarification_questions[]` are objects: `id`, `question`, `kind`
+(`multi` | `single` | `text`), `options[]` (`value`, `label`, `description`), `suggested[]`
+(preselected values), `allow_custom`, `reason`, `source` (`planner`: deterministic,
+schema-aware, asked without any model call; `model`). Earlier versions stored plain strings;
+they are returned as `text` questions. Answer by posting `answers` to
+`POST /pipelines/{id}/versions` on the latest version (`409 not_awaiting_clarification` if it is
+not waiting; `422 invalid_clarification_answer` for unknown ids/options or unanswered planner
+questions; `422 possible_credential`). The new version stores `clarification_answers`; choices are
+applied as code-built steps (`clarified_*` step ids; column selection last) and, when nothing else
+needs the model, the plan is built without inference (`planning.deterministic = true`,
+`metadata.generated_by = "user"`).
+
+**Inference trace (M3.1).** `planning` adds `think`, `context_tokens`,
+`estimated_prompt_tokens`, `stop_reason` (`repeated_identical_output` | `attempts_exhausted`),
+`deterministic`, and per call `thinking_chars` and `finish_reason` (`length` = truncated, never
+parsed). Planning returns `422 context_too_large` before inference when the schema and
+requirement cannot fit the context window with the output budget.
+
+`PipelineSummary` and `PipelineVersionResponse` carry `source_kind` (`dataset` | `schema`);
+schema-only pipelines and versions always have `dataset_id: null` (database check constraint).
+
+`PipelineVersionResponse`: `version`, `status`, `requirement`, `revision_instruction`,
+`source_kind`, `dataset_snapshot` (kind, columns/types used; schema-only versions also keep the
+normalised `source`), `schema_fingerprint`, `document_ids`, `policy_notes`, `spec` (the
+validated PipelineSpec, the rejected draft for `invalid`, null for clarification), `spec_hash`
+(SHA-256 of canonical JSON; valid only), `findings[]`, `policy_citations[]`,
+`clarification_questions[]`, `planning` (graph nodes visited, `inference_calls`, per-call model,
+tokens and latency, totals — `null` when the provider did not report tokens — `duration_ms`,
+`policy_sources_sent[]` (id, origin, title, chars) and `llm_context` (the disclosure above)),
+`created_by_user_id`, `created_at`. Versions are immutable.
+
+## 5b. Compilation and artifacts [Implemented M4]
+
+Deterministic compilation of a **valid** plan version into portable code (no model call, no
+data access; see [compiler.md](compiler.md)). Workspace-scoped (foreign ids → 404). Reads work
+for any workspace role; `POST`/`DELETE` need a writer role (viewers → 403) and the CSRF header;
+`POST` uses the per-user upload rate-limit bucket (`429`).
+
+| Method and path | Request | Success | Errors |
+|-----------------|---------|---------|--------|
+| `GET /pipelines/compiler` | | `200` capability matrix: `compiler_version`, `spec_versions`, `targets{pandas,sql,pyspark,yaml: label, language, runtime, verification}`, `operations{op: support}`, `destinations` | 401 |
+| `GET /pipelines/{id}/versions/{n}/artifacts` | | `200` `VersionArtifactsResponse`: `compiler_version`, `requires_review`, `source_kind`, `targets[]` (`target`, `label`, `verification`, `supported`, `issues[]` {code, path, message}, `artifact_id` of the current-compiler artifact), `items[]` (`ArtifactSummary`, newest first, all compiler versions) | 404 `pipeline_not_found`, `version_not_found`; 409 `version_not_valid`, `spec_integrity_error` |
+| `POST /pipelines/{id}/versions/{n}/artifacts` | `{target: "pandas" \| "sql" \| "pyspark" \| "yaml"}` | `201` `ArtifactDetail` (new) or `200` (existing artifact for this version, target and compiler version; same bytes) | 404; 409 `version_not_valid`, `spec_integrity_error`, `artifact_quota_exceeded`; 413 `artifact_too_large`; 422 `compile_unsupported` (`details[]`: `type` = issue code, `field` = spec path, actionable message), `validation_error` (unknown target); 429 |
+| `GET /pipelines/{id}/artifacts/{artifact_id}` | | `200` `ArtifactDetail`: summary + `files[]` (`path`, `language`, `sha256`, `bytes`, `content`; generated code first, then `README.md`, `manifest.json`, `requirements.txt`, `spec.json`), `warnings[]`, `manifest` | 404 `artifact_not_found`; 409 `artifact_integrity_error` |
+| `GET /pipelines/{id}/artifacts/{artifact_id}/package` | | `200 application/zip` (`Content-Disposition: attachment; filename="<name>-v<n>-<target>.zip"`, `Cache-Control: no-store`) | 404; 409 `review_required` (runnable package never released for review-required versions), `artifact_integrity_error` |
+| `DELETE /pipelines/{id}/artifacts/{artifact_id}` | | `204`; row and stored package removed, quota freed; the plan version is kept and can be recompiled (identical bytes) | 404 `artifact_not_found`; 403 viewer |
+
+`ArtifactSummary`: `id`, `pipeline_id`, `version`, `target`, `compiler_version`, `spec_hash`,
+`status` (`compiled` \| `review_required`), `requires_review`, `package_sha256`, `package_bytes`,
+`package_available` (false for review-required versions), `created_at`. Limits:
+`ARTIFACT_MAX_PER_WORKSPACE` (200), `ARTIFACT_MAX_PACKAGE_BYTES` (2 MiB).
+
+## 5c. Data intelligence [Implemented M4.1]
+
+Deterministic dataset analysis and objective-aware recommendations (no model call; see
+[intelligence.md](intelligence.md)). Workspace-scoped (foreign ids → 404); any workspace role can
+read. Reports contain aggregates only, never record values.
+
+| Method and path | Request | Success | Errors |
+|-----------------|---------|---------|--------|
+| `GET /datasets/{id}/intelligence` | query `objective` (`general_cleaning` \| `sales_analysis` \| `forecasting` \| `reporting` \| `ml_features` \| `custom`), `target_column` | `200` `IntelligenceResponse`: `objective`, `objective_source` (`explicit` \| `inferred` \| `default`), `target_column`, `recommendations[]`, `report` (findings with `basis`, `confidence`, `coverage`, `evidence`, `limitations`; `sampled`, `complete`, `incomplete[]`, `budget`, `resources`), `cached` | 404 `dataset_not_found`, `file_not_found`; 422 `analysis_read_error`; 503 `analysis_busy`, `storage_io_error` |
+| `POST /pipelines/recommendations` | exactly one of `dataset_id` / `schema_source`; optional `requirement`, `objective`, `target_column` | `200` `IntelligenceResponse` (schema-only: `rows_analyzed` 0, bases `metadata`/`name_heuristic`) | as above; 422 `validation_error` |
+
+Planning changes: `POST /pipelines/plan` accepts optional `objective` and `target_column`.
+Objective-only requirements return `clarification_required` with `source: "intelligence"`
+questions (`recommendation`, `fingerprint`, options with code-built `effect`). Answers: `409
+stale_recommendation` (schema changed), `422 invalid_clarification_answer` (contradictory
+answers), `422 conflicting_instructions` (a text removes and keeps a column). Versions record
+`planning.intelligence`, `planning.decisions`, `planning.directives` and `planning.coverage`;
+new findings `decision_enforced`, `rejected_recommendation_restored`,
+`rejected_recommendation_removed` (warnings), `decision_not_represented`,
+`decision_order_changed`, `rejected_decision_applied`, `nothing_accepted` (errors).
+
 ## 6. Future modules [Planned]
 
 | Module | Milestone | Indicative endpoints |
 |--------|-----------|----------------------|
-| Pipelines | M3–M5 | `POST /pipelines` (requirement), `GET /pipelines/{id}`, `GET /pipelines/{id}/versions/{v}`, `PUT /pipelines/{id}/spec` (new version), `POST /pipelines/{id}/versions/{v}/generate`, `POST /pipelines/{id}/versions/{v}/validate` |
+| Pipelines | M5 | `POST /pipelines/{id}/versions/{v}/validate` (M3 planning and M4 compilation are implemented above) |
 | Execution | M6 | `POST /pipelines/{id}/versions/{v}/approve`, `POST /pipelines/{id}/versions/{v}/executions`, `GET /executions/{id}`, `GET /executions/{id}/logs` |
 | Monitoring | M7 | `GET /metrics` (Prometheus, internal), `GET /monitoring/executions/summary`, `GET /monitoring/datasets/{id}/drift` |
+
+### Failure policies and planning metrics (M4.1 refinement)
+
+- `POST /pipelines/plan` and `POST /pipelines/{id}/versions` accept `failure_policy`
+  (pipeline-specification §3.6). Invalid parameters → 422 `validation_error`. A revision with
+  only `failure_policy` (no `instruction`/`answers`) creates a new version without a model call;
+  the base must be `valid` (409 `version_not_valid`). Otherwise revisions keep the previous
+  version's policy (or the one requested before a clarification round).
+- `PipelineVersionResponse.failure_policy` (valid versions): `{mode, label,
+  threshold_basis_points, rows_basis, rejection_limit, triggered_at}` — configured limits for the
+  profiled row count of a registered dataset (`rows_basis` null for schema-only sources), never
+  an estimate of invalid rows.
+- `planning.timings`: `{total_ms, analysis_ms, planning_ms, inference_ms}` measured by the
+  backend in milliseconds (microsecond precision); `analysis_ms` null when no analysis ran.
+  `planning.prompt_tokens`/`completion_tokens` are `0` when no model call was made and `null`
+  only when calls were made but the provider did not report usage. `planning.failure_policy`
+  records the requested and applied policy.
+- `GET /pipelines/compiler`: `compiler_version` 1.2.0, `spec_versions` `["1.0", "1.1"]`,
+  `failure_policies` per target.

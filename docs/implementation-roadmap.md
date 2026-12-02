@@ -9,12 +9,20 @@ change that moves a milestone.
 | M1 Dataset management | **Done** (unit, UI and live PostgreSQL verified) | M0 |
 | M2 Enterprise Knowledge Assistant | **Implemented** — live LLM citations and PostgreSQL verified | M0 (M1 storage patterns) |
 | M2.5 SaaS Foundation (auth, workspaces, isolation, quotas) | **Done** — A/B (auth, workspaces, isolation) and C (rate limits, quotas, AI metering, object storage) implemented and verified. P1 items remain before public launch | M2 |
-| M3 Autonomous pipeline planning | Not started | M1, M2, **M2.5** |
-| M4 Code generation | Not started | M3 |
+| M3 Autonomous pipeline planning | **Done** — planner, spec, validation, versions, UI; amended with schema-only sources, policy notes and context disclosure (privacy-first planning); release-readiness gate passed (revision integrity, privacy, exact disclosure, M4 hand-off, real-browser walkthrough); M3.1 clarification-first planning and inference reliability (16/16 eval with qwen3.5:4b) | M1, M2, **M2.5** |
+| M4 Code generation | **Done** — deterministic compiler 1.1.0 (pandas and PostgreSQL execution-tested, PySpark compile-only, YAML round-trip), artifacts/packages API with review restrictions, code workspace UI | M3 |
 | M5 Pipeline validation | Not started | M3, M4 |
 | M6 Pipeline execution | Not started | M5 |
 | M7 Monitoring and observability | Not started | M6 |
 | M8 Integration and deployment | Not started | M1–M7 |
+| M9 Self-hosted enterprise deployment | Not started | M8 |
+
+**Product objective (2026-11-28).** Private enterprise deployment alongside the public SaaS
+edition, from one codebase with three modes: cloud SaaS, privacy-first planning (no raw data
+uploads) and fully self-hosted (see architecture D42, saas-architecture §15). Every milestone from
+M4 onward must preserve: portable code generation (no cloud-only services in specs or compiled
+code), local/private execution, deployment-agnostic provider/storage/vector/execution interfaces,
+and schema-only plans that can be bound to private data later.
 
 ## M0 — Foundation and architecture
 
@@ -191,12 +199,278 @@ bounded repair), spec versioning in Postgres, UI to submit requirements and revi
 Acceptance: invalid LLM output never stored as valid; unknown ops rejected; spec versions
 immutable with hashes.
 
+### M3 status (2026-11-28) — implemented and verified
+
+Done: strict `PipelineSpec` v1.0 models (discriminated union over 11 allowlisted operations,
+`managed_dataset` and registered-`postgres` outputs, policy references, assumptions, warnings) ·
+deterministic schema-flow validator · LangGraph planner with bounded correction, metered via
+`MeteredLLM` (every attempt) · structured-output support on `ChatRequest` · migration `0006`
+(`pipelines`, immutable `pipeline_versions`) · planning/revision/history APIs with writer-role,
+CSRF, rate limits, quotas and optimistic concurrency · Pipeline Builder UI (dataset and schema,
+policy documents, requirement, progress, workflow view, JSON, findings, citations,
+clarifications, assumptions/warnings, revisions and history).
+
+Verification: 503 API unit tests (47 spec/validator, 21 planner/API incl. malformed output,
+bounded correction, injection, invented citations, quotas, provider failure, viewer/cross-tenant,
+concurrent revision); 32 web tests; live end-to-end with `qwen2.5:3b` (valid on the first call
+in 3/3 runs after the validator/prompt fix: 3.8-7.9 s, ~1,300 prompt + ~430 completion tokens;
+one earlier run exhausted 3 attempts and was correctly stored as invalid); headless-browser E2E
+11/11 (plan via UI needed 2 automatic corrections, 20 s; revision added the requested step).
+
+Limitations: planning is synchronous (no job queue until M6); quality depends on the model —
+a 3B local model sometimes needs corrections; no compiler/execution (M4-M6).
+
+### M3 amendment (2026-11-28) — privacy-first planning, implemented and verified
+
+Done: schema-only planning sources (manual schema or strictly validated `datapilot.schema.v1`
+metadata file with aggregate statistics only) · `schema_only` spec source with
+`bound_dataset_id()` guard · sanitized policy notes cited as `P#` (`origin: "provided"`) ·
+sample values removed from LLM context for every source · `POST /pipelines/context-preview`
+(validate + exact context + disclosure, no inference) and per-version `planning.llm_context` ·
+migration `0007` (`source_kind`, `policy_notes`, `CHECK (source_kind = 'dataset' OR dataset_id
+IS NULL)`) · revision regression warnings (`revision_changed_step` / `revision_removed_step`) ·
+Pipeline Builder source modes (dataset / metadata file / manual schema), policy-note editor and
+disclosure panel.
+
+Verification: see the M3 completion report in this change (unit, web and live E2E results).
+Live E2E with `qwen2.5:3b`: dataset + indexed policy (valid, 1 call, 1,212 + 415 tokens, 4.0 s),
+schema-only + policy note (valid, 1 call, 1,143 + 351 tokens, 3.8 s), schema-only revision
+(valid, 1 call, 1,729 + 409 tokens, 4.5 s; the model weakened the amount bound and the new
+warnings flagged it). Migration `0007` upgrade/downgrade/upgrade on PostgreSQL 17; the check
+constraint rejected a schema-only row pointing at a dataset.
+
+### M3 release-readiness gate (2026-11-28)
+
+Gaps found and fixed:
+- **Revision integrity.** A structurally valid revision could silently weaken or drop a
+  policy-backed step (seen live). Now: baseline = latest valid, unflagged version; its
+  policy-backed steps are sent as `<mandatory_constraints>`; a deterministic strength comparison
+  gives one correction, then keeps the plan with `requires_review` (migration `0008`). The flag
+  persists until the constraint is restored. UI: "Review required" badge in the header and in
+  version history. The "Valid plan" label became "Structurally valid", with an explicit note that
+  policy compliance is not checked (M5).
+- **Privacy.** Typed text containing credentials is rejected (`422 possible_credential`).
+  Retrieved excerpts and previous-plan JSON are redacted before prompting or storing. The
+  disclosure now lists revision and correction extras plus a confidentiality caveat. Per-call
+  manifests record which data blocks each request carried; detection was fixed so the system
+  prompt's quoted tag names do not count.
+- **Exact preview.** Preview and planning share one gatherer and one prompt builder.
+  `prompt_sha256` matched between preview and the recorded run, live and in the browser (2/2).
+- **Provider disclosure before inference.** `GET /pipelines/planning-provider`; shown above
+  *Generate*.
+- **M4 hand-off.** `spec_for_compilation`: workspace-scoped, valid-only, re-hashed, no data, no
+  LLM. Tampering is detected.
+- **UI (found in the browser).** A rejected metadata file stayed selectable: it is no longer kept.
+  At 390 px an `sr-only` header escaped the schema table's scroll container and caused page
+  overflow: fixed. The validation card no longer says "checks passed" on a review-required
+  version.
+
+Verification: API 574 passed + 6 integration tests run live (6/6: real embedding model,
+PostgreSQL quota concurrency, readiness against PostgreSQL + Redis); 38 web tests; typecheck,
+lint and build pass; migration `0008` up/down/up on PostgreSQL. Live LLM gate (`qwen2.5:3b`):
+- credential rejected before inference;
+- document credential redacted in preview and storage;
+- no sample values;
+- preview hash equals the recorded hash;
+- a revision asking to drop the amount rule was flagged `requires_review` after 1 correction:
+  2 calls, 5,685 + 624 tokens, 6.1 s.
+
+Real Chrome walkthrough (Claude in Chrome, against the dev servers):
+- registration rate limit hit after scripted runs (expected; waited for it to reset);
+- uploaded dataset + indexed document: preview → generate (valid, S1 citations, 7.6 s) →
+  revision removing a policy rule (Review required, 2 calls);
+- metadata file: invalid file rejected with field errors; valid file + policy note → valid
+  schema-only plan with a P1 citation (3.7 s);
+- manual schema: invalid column name rejected; then a valid plan (2.5 s);
+- persistence and version history survive a reload;
+- 390 px layout has no horizontal overflow; no console errors.
+
+Remaining limitations:
+- Policy compliance is not validated (M5).
+- Credential detection is pattern-based.
+- The document list on the planner is fetched once (reload after indexing finishes).
+- Planning is synchronous.
+- Plan quality depends on the model.
+
+### M3.1 Planner intelligence and reliability (2026-11-28)
+
+**Root cause of the reported failure** (“clean the data, I want relevant columns only”, sales
+dataset with 14 columns, qwen2.5:3b, 3 calls, 13,504 tokens, 27.4 s, stored `invalid`).
+Diagnosed from the stored version, not assumed:
+1. **Ambiguity was never surfaced.** “Relevant columns” is undefined, so the model guessed four
+   columns and silently dropped ten.
+2. **Ordering error cascade.** `select_columns` came first, so 14 of the 16 findings were the
+   same root cause (dropped columns used later). The other finding was a type error
+   (`trim_whitespace` on integer `Product_ID`).
+3. **Feedback and context design.** Each correction listed every symptom separately and
+   appended the whole conversation (prompt 1.3 k → 3.8 k → 5.8 k tokens).
+4. **No repeated-failure detection.** Attempts 2 and 3 produced identical 833-token outputs.
+5. **Model size was secondary.** qwen3.5:4b with thinking also put `select_columns` first and
+   guessed columns. It did not ask.
+
+**Implemented:** clarification-first planning (deterministic, schema-aware; answers resolved to
+code-built steps; zero-inference plans when answers suffice) · native Ollama provider
+(JSON-schema `format`, `think`, `num_ctx`, runner-crash retry) with qwen3.5:4b as the local
+default · `unsupported` status · context pre-flight budget, truncation and overflow handling ·
+bounded correction context, grouped feedback · repeated-output stop · deterministic
+`select_columns` repair and subsumption of duplicate steps · migration `0009` · Pipeline Builder
+clarification form (suggested answers, All/Suggested/None, custom text, progress and errors),
+`unsupported` and early-stop states · reusable eval suite `apps/api/evals/pipeline_planning.py`.
+
+**Evaluation** (16 cases, real qwen3.5:4b via Ollama 0.40.19, RTX 5070 8 GB, `num_ctx` 8192):
+
+| | think off (default) | think on |
+|---|---|---|
+| passed | 16/16 | 14/16 |
+| clarification accuracy | 1.00 | 1.00 |
+| structural validity of valid plans | 1.00 | 1.00 |
+| semantic correctness | 1.00 | 0.90 |
+| correction success | 1.00 (2/2) | 0.00 (0/1) |
+| model calls | 15 | 14 |
+| tokens | 27,353 | 33,537 |
+| median / total latency | 3.2 s / 58 s | 11.5 s / 174 s |
+| truncations | 0 | 0 |
+
+**The original scenario now**, verified in Chrome:
+- The clarification arrives at once, with 0 calls and 0 tokens.
+- Accepting the suggestions gives a valid plan with 0 calls in 0.0 s: trim text columns,
+  remove exact duplicates, keep the 13 columns and drop only `Region_and_Sales_Rep` (user
+  choice).
+- Adding “Discount must be between 0 and 1” gives a valid plan with 1 call, 1,643 + 620 tokens
+  and 8.2 s.
+
+**Remaining limitations:**
+- Detection is pattern-based and intentionally narrow. Ambiguity it misses relies on the model,
+  which asked in 1/1 eval case.
+- Unsupported requirements usually took 2 calls with thinking off.
+- Revisions do not re-apply earlier clarification answers deterministically (the previous plan
+  carries them).
+- During this work Ollama's runner crashed intermittently with `std::bad_alloc` while the host
+  was out of committable memory (system commit ≥ 97% from other applications). The provider
+  retries once and the eval records provider errors, but planning still needs enough free host
+  memory: about 6 GB for the qwen3.5:4b runner.
+
 ## M4 — Code generation
 
 Scope: deterministic compiler from spec → pandas Python, SQL (where applicable), YAML
 export; PySpark backend design; read-only code view in UI; edits go through the spec.
 
 Acceptance: golden-file tests per operation; identifiers quoted, values parameterised.
+
+**Status: Done (2026-11-29).** Details: [compiler.md](compiler.md); decisions D55-D59.
+
+Delivered:
+- `app/compiler/`: hand-off only via `spec_for_compilation`; spec-version check; M3 validator
+  and schema flow re-run on every compile; explicit capability matrix; targets `pandas`,
+  `sql` (PostgreSQL ≥ 15), `pyspark`, `yaml`; bundled runtimes; reproducible zip packages with
+  `spec.json`, `manifest.json` (provenance, review block, bindings, dependencies, file hashes,
+  warnings) and `README.md`. All 11 operations on every target, with rejected (never
+  approximated) combinations listed in compiler.md §3.
+- Artifacts: model + migration `0010`; compile (idempotent per version/target/compiler),
+  list/support, detail with all package files, package download (blocked for review-required),
+  delete (frees quota); object storage keys `ws/<ws>/artifacts/...`, sha256 re-check, count and
+  size limits, upload rate-limit bucket, writer role for compile/delete.
+- Review restriction: `requires_review` versions compile for inspection only; package `409
+  review_required`; generated pandas/PySpark/SQL code refuses to run with no override.
+- UI: Code generation card in the Pipeline Builder (target tabs with capability/verification
+  info and exact unsupported reasons, highlighted read-only preview of code + README/manifest/
+  spec, copy/download file, package download, provenance, warnings, review lock, delete).
+- Eval: `--suite holdout` (8 cases not used for tuning) and per-plan compile coverage.
+
+Verification (2026-11-29):
+- `scripts/verify.ps1`: ruff, mypy strict, pytest 664 passed / 26 skipped (opt-in
+  integration), web typecheck, lint, build. Web unit tests 45/45.
+- Execution: 11 semantic cases (every operation, null handling, dedupe first/last, fills,
+  casts, fail_pipeline, quality threshold, hostile identifiers/literals, schema-only decimal)
+  run through the generated pandas package and the generated SQL on PostgreSQL 17; SQL results
+  equal the expected rows and the pandas results. The shipped SQL scripts also run unmodified
+  through the real `psql` client (3 cases). `DATAPILOT_INTEGRATION=1`: 54/54 compiler tests.
+- PySpark: compile-only (no Java/Spark installed): AST parse, literal-only calls, structure.
+  Not execution-verified.
+- Live stack walkthrough (API + PostgreSQL + object storage; HTTP calls in the UI's sequence):
+  schema-only and uploaded-dataset sources → deterministic clarification (0 model calls) →
+  valid v2 → all 4 targets compiled, idempotent re-compile, packages downloaded and
+  hash-checked (spec hash = manifest = `spec.json`), no internal paths, delete + recompile
+  reproduced identical bytes, cross-workspace 404 on read/download/delete/compile, missing CSRF
+  header 403, compile rate limit 429 observed after 30 calls. Downloaded pandas and SQL
+  packages run on a synthetic CSV gave equal values (float text formatting differs, as
+  documented); schema-only and dataset packages gave byte-identical output.
+- Held-out planning (qwen3.5:4b, thinking off): 6/8 passed; outcome accuracy 8/8; the 2
+  failures are semantic model errors (cast to `timestamp` instead of `date`; EU filter without
+  the date bound). Not tuned on. Every valid holdout plan compiles to all 4 targets.
+- Real Chrome walkthrough **not run**: the Claude in Chrome extension was not connected. The UI
+  is covered by component tests and the live HTTP walkthrough above.
+
+Fixed during verification: 1.0.0 `load_input.sql` used `:'input_file'` inside `\copy`, which
+real psql does not expand (driver-based tests stripped meta-commands, so they missed it); now
+reads from stdin. SQL review guard added; an environment override of the review guard removed
+from the runtimes. Compiler bumped to 1.1.0.
+
+Limitations: PySpark compile-only; SQL is PostgreSQL-only; float text formatting is
+engine-specific; compilation does not prove policy compliance (M5); schema-only plans cannot
+run inside DataPilot until binding exists (M6); older-compiler artifacts count toward quota
+until deleted.
+
+**M5 readiness: ready.** M5 can consume `analysis.analyze` (schema flow, capability issues) and
+stored artifacts/manifests for generated-code checks; approval (M6) must check
+`requires_review` and the artifact's `spec_hash`.
+
+## M4.1 — Proactive data intelligence and adaptive planning
+
+### M4.1 status (2026-11-29) — implemented and verified
+
+Delivered ([intelligence.md](intelligence.md)): deterministic, bounded record-level analysis
+(`app/intelligence/analysis.py`: composites verified by exact reconstruction, duplicate columns,
+encodings, guarded functional dependencies, constant/near-constant, correlation, pairwise
+arithmetic relations, ISO/non-ISO dates, identifiers, currencies, percentages, outliers,
+negatives, missing/co-missing, duplicate rows, whitespace, case variants); schema-only
+observations labelled hypotheses (`metadata.py`); objective-aware recommendations with
+evidence, impact, information loss, approval flag, alternatives and unsupported reasons
+(`recommend.py`); recommendation questions in the M3.1 clarification flow with no preselected
+consequential answers; explicit drop/keep instructions; deterministic enforcement and the
+accepted-decision coverage check (`decisions.py`); decisions carried across revisions; stale and
+conflicting answers refused; `nothing_accepted` instead of inventing changes; tenant-scoped cache
+(`datasets.intelligence`, migration 0011); `GET /datasets/{id}/intelligence`, `POST
+/pipelines/recommendations`, `objective`/`target_column` on plans; Dataset Workspace
+"Intelligence" tab, recommendation decision cards, approved-transformation summary and objective
+selector in the Pipeline Builder. Compiler unchanged.
+
+Verification (2026-11-29): `scripts/verify.ps1` green; vitest 48/48; integration (real
+PostgreSQL) 26/26; `evals.data_intelligence` (5 tuned + 2 held-out synthetic datasets, held-out
+not tuned): recall 1.0 on 29 expected findings, 0 forbidden claims, recommendation relevance 1.0,
+0 forbidden recommendations, every option compiles on all 4 targets, max analysis 50 ms; LLM
+planning held-out suite unchanged at 6/8 (same two model errors as M4). Live HTTP run on real
+PostgreSQL/storage/Ollama (browser extension unavailable): the original sales scenario now yields
+evidence-backed decisions with 0 model calls, a deterministic 13-column plan that compiles on all
+targets and whose pandas package runs; an explicit removal through qwen3.5:4b is represented;
+isolation 404, CSRF 403.
+
+Before → after (sales_data, "Prepare this dataset for sales analysis"): M3.1/M4 detected no
+ambiguity and sent the request to the model with no redundancy evidence; M4.1 asks "Remove the
+derived column Region_and_Sales_Rep?" (rebuilt exactly on 1,000/1,000 rows), "Convert Sale_Date
+to a date?" and a Discount range check, and discloses the unsupported `Sales_Amount = Quantity
+× Unit_Price` consistency rule. An explicit removal the model omits is now enforced and verified.
+
+Limitations: pairwise arithmetic only; heuristic semantic labels can mislabel (money `discount`
+0–5 read as a 0–100 percentage); analysis runs in the API thread pool (bounded, not killable);
+rule-based recommendations (no LLM semantic step); narrow instruction parsing; no policy check of
+decisions (M5).
+
+**M5 readiness: GO.** M5 can consume `planning.decisions`/`coverage`, the intelligence report
+and the unchanged M4 artifacts.
+
+### M4.1 refinement (2026-12-03) — failure policies, metrics, UX
+
+Delivered: spec 1.1 pipeline-level failure policies (pipeline-specification §3.6;
+`app/pipelines/quality.py`), persisted in immutable versions, preserved across revisions and
+clarification rounds, deterministic policy-only revisions, policy-backed floor; compiler 1.2.0
+(pandas, PostgreSQL SQL, PySpark, YAML) with run status/warnings, exact basis-point thresholds,
+rejected-record `affected_column` + `original_record`, separate filtering/deduplication counts;
+spec 1.0 versions unchanged (hash, legacy check). Backend-measured planning timings
+(`planning.timings`, ms precision) and explicit zero-token usage for deterministic runs;
+Pipeline Builder "Data quality & failure policy" section (selector, exact counts, change-policy
+revision) and updated headers; composite-column recommendation wording bound to evidence.
+See the completion report in the session for verification details.
 
 ## M5 — Pipeline validation
 
@@ -224,4 +498,18 @@ indicators, execution dashboard in UI.
 
 Scope: end-to-end flows, Dockerfiles for api/worker/web, full Compose stack, GitHub Actions
 CI (lint, types, tests, build), AWS deployment plan (ECS/RDS/ElastiCache/S3), security and
-performance review.
+performance review. Images and Compose must stay cloud-neutral so M9 can reuse them.
+
+## M9 — Self-hosted enterprise deployment
+
+Scope: installable private deployment (Helm chart and/or Compose bundle, air-gapped images,
+offline model and embedding weights), enterprise SSO (OIDC/SAML) and SCIM provisioning behind
+the existing auth service, private inference profiles (OpenAI-compatible self-hosted servers,
+GPU sizing), private object/vector storage (MinIO, pgvector), execution on customer
+infrastructure, governance (audit log export, data-retention policies, admin policy controls such
+as disabling raw uploads per workspace), backup/restore and upgrade runbooks, and a production
+config profile that validates private endpoints without weakening SaaS checks.
+
+Acceptance: a clean install with no outbound network completes the M1-M6 flows end to end;
+SSO and role mapping verified against a reference IdP; no telemetry or data leaves the
+deployment unless configured.

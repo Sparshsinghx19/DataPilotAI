@@ -8,6 +8,16 @@ for a later milestone and may change. Milestone numbers refer to
 > tenant-scoped vectors, object storage, quotas and production deployment are specified in
 > [saas-architecture.md](saas-architecture.md) and delivered in M2.5 before M3. Where this
 > document describes single-user local behaviour, the SaaS design takes precedence.
+>
+> **Enterprise deployment objective** (D42, 2026-11-28). The ultimate product goal is private
+> enterprise deployment alongside the public SaaS edition, from **one codebase** with three
+> modes: (1) cloud SaaS with approved dataset/document uploads; (2) privacy-first planning from
+> schemas and sanitized metadata without raw data uploads (implemented in M3, D43-D45); (3) fully
+> self-hosted enterprise deployment with private storage, retrieval, LLM inference and execution
+> (M9). LLM provider, object storage, vector store and (from M6) execution stay behind
+> deployment-agnostic Protocols chosen by `Settings`; M4-M8 must keep generated code portable
+> (no cloud-only services in specs or compiled code), execution runnable on a local/private
+> worker, and every external dependency replaceable by a self-hosted equivalent.
 
 ## 1. System overview
 
@@ -62,8 +72,8 @@ flowchart LR
 | ORM models, Alembic migrations, session management, CSV ingestion API, storage | [Implemented] M1 |
 | Document ingestion (PDF/MD/TXT), chunking, Sentence Transformers embeddings, ChromaDB, retrieval | [Implemented] M2 |
 | OpenAI-compatible LLM client, grounded answers with validated citations, conversations, `/knowledge` UI | [Implemented] M2 (live-LLM citation and PostgreSQL verification pending) |
-| Pipeline planning workflow (LangGraph), spec models | [Planned] M3 |
-| Code generation | [Planned] M4 |
+| Pipeline planning workflow (LangGraph), spec models, clarification-first planning | [Implemented] M3 / M3.1 |
+| Deterministic compiler (pandas, PostgreSQL SQL, PySpark compile-only, YAML), artifacts and packages, code workspace UI ([compiler.md](compiler.md)) | [Implemented] M4 |
 | Validation engine | [Planned] M5 |
 | RQ worker, Docker sandbox, approvals | [Planned] M6 |
 | Prometheus/Grafana | [Planned] M7 |
@@ -110,6 +120,34 @@ flowchart LR
 | D34 | AI metering via a `MeteredLLM` decorator over `LLMProvider` and `llm_usage_events`: a `pending` reservation (holds `LLM_MAX_TOKENS` against the monthly quota and a concurrency slot) is committed before the provider call and completed with provider-reported tokens or `unavailable`; stale reservations expire after the longest possible call | Reusable by M3 (any operation name); quota decisions are atomic; usage is never invented. Cost is not computed (no trustworthy price source) | M2.5C |
 | D35 | Rate-limit outage policy: auth, uploads, AI, re-index and all state-changing requests fail closed (503); authenticated reads degrade open with a warning log | Never silently unlimited for anything expensive or mutating; a Redis blip does not take browsing down | M2.5C |
 | D36 | `ObjectStorage` Protocol with `LocalObjectStorage` and `S3ObjectStorage` (boto3, private bucket, SSE, prefix); uploads spool to a bounded temp file, then `put_file`; readers use `open_local`; dataset service takes an async byte iterator (no FastAPI types) | One seam for documents and datasets; S3/R2/MinIO via configuration; memory-bounded. Orphan sweep runs only for local storage — shared buckets need a lifecycle rule | M2.5C |
+| D38 | M3 planner is a LangGraph `StateGraph` (analyze → inspect dataset → retrieve policies → generate → validate → bounded correction → finalize); only `generate_plan` calls the LLM; graph state is a bounded `TypedDict` and its trace is stored with every version | Planning has real state, branching and retries; everything that can be deterministic is (schema, provenance, citations, validation) | M3 |
+| D39 | The model returns a `PlanDraft` (steps, destination, cited source ids, assumptions); the server assembles the `PipelineSpec` (metadata provenance, source, schema snapshot, execution limits, policy excerpts) | The model cannot forge dataset ids, schemas or citation text; citations can only point at chunks actually retrieved for this workspace | M3 |
+| D40 | Structured output via the optional `ChatRequest.response_format` (`json_schema` by default, configurable to `json_object`/`none`); output is always re-validated with Pydantic | Backward compatible with the existing provider; schema-constrained where supported, never trusted | M3 |
+| D41 | Versions are immutable rows; revisions use optimistic concurrency (`base_version`) re-checked under the pipeline row lock after inference; no transaction is held during inference | Long LLM calls must not hold locks; concurrent revisions cannot both land; the loser's usage is still metered | M3 |
+| D42 | Three deployment modes from one codebase: (1) cloud SaaS with approved uploads, (2) privacy-first planning from schemas/sanitized metadata without raw uploads, (3) fully self-hosted enterprise deployment (private storage, retrieval, inference, execution; M9). Provider, storage, vector and execution stay behind Protocols selected by `Settings`; no mode-specific forks | Private enterprise deployment is the product goal alongside SaaS; the editions must not diverge. Mode differences are configuration and policy, not code paths | M3 (objective), M9 |
+| D43 | Planning sources are a registered dataset **or** a `schema_only` source (manual schema or `datapilot.schema.v1` metadata file, aggregates only). Schema-only specs carry no dataset id or location; `bound_dataset_id()` refuses them; `pipelines`/`pipeline_versions` have `CHECK (source_kind = 'dataset' OR dataset_id IS NULL)` (migration `0007`) | Raw records are never required for planning; a schema-only plan cannot reach preview or execution paths by accident: the type system, the spec helper and the database all refuse it | M3 |
+| D44 | No sample values or records in LLM context for any source. The exact dataset block and a field-level disclosure are returned by `POST /pipelines/context-preview` and stored per version (`planning.llm_context`) | Disclosure must be precise and auditable, especially when the provider is a third party; aggregates are enough to plan | M3 |
+| D45 | Policies can be supplied as sanitized policy notes (`P#` citations, `origin: "provided"`) as well as indexed documents (`S#`) | Privacy-first users can ground plans without uploading documents; notes stay untrusted, fenced, capped and are never confused with retrieved evidence | M3 |
+| D46 | Revisions record `revision_changed_step`/`revision_removed_step` warnings against the previous valid spec | Live testing showed a small model silently weakening a policy-required bound during revision; the deterministic validator cannot judge semantics, so the human reviewer must see every change | M3 |
+| D47 | Policy-backed constraints of the baseline version (latest valid, unflagged) are sent as `<mandatory_constraints>` and compared deterministically after generation; a weakening gets one correction, then the version is kept with `requires_review` (migration `0008`) | A structurally valid revision must never silently weaken a cited requirement, yet users may legitimately ask to relax one; review (not rejection) keeps intent while M6 approval stays blocked. Compliance itself remains M5 | M3 gate |
+| D48 | Typed planning text with credential patterns is rejected (422); retrieved excerpts and previous plans are redacted; preview and planning share `gather_policy_sources` + `build_messages` and record `prompt_sha256` plus a per-call block manifest; `GET /pipelines/planning-provider` discloses provider, model and endpoint scope before inference | Disclosure must be exact and auditable for third-party providers; schema-only mode limits but does not guarantee confidentiality (names, statistics and policy text are still sent) | M3 gate |
+| D50 | Clarification-first planning: deterministic, schema-aware detection of materially ambiguous requirements (column subsets without named columns, "clean" without an operation, "bad values" without a rule, column-like names absent from the schema) returns structured questions with suggested answers and free text, with **no inference**; answers are resolved by code into steps (column selection last, hygiene first) and the model only fills in what the user wrote in free text | The original failure ("clean the data, I want relevant columns only") came from the model guessing which columns were relevant; deciding that is the user's job, and answering it deterministically removes most inference. When answers fully determine the plan and no policy applies, no model call is made | M3.1 |
+| D51 | Native Ollama provider (`LLM_PROVIDER=ollama`, `/api/chat`) with `format` = grammar schema (PlanDraft structure without length/pattern/count limits), `think`, `num_ctx`; one bounded retry when the runner crashes (HTTP 500 or an unfinished `done:false` body) | The OpenAI-compatible endpoint cannot disable thinking (qwen3.5 then spends output budget on reasoning) or set the context window; full-limit grammars are much larger and coincided with runner crashes; limits are still enforced by Pydantic | M3.1 |
+| D52 | Thinking off by default for planning (`PIPELINE_LLM_THINK=false`) | Measured on the 16-case suite with qwen3.5:4b: off 16/16 passed, median 3.2 s, 27.4 k tokens; on 14/16, median 11.5 s, 33.5 k tokens | M3.1 |
+| D53 | Inference reliability: pre-flight context budget (prompt + output must fit `LLM_CONTEXT_TOKENS`, policy excerpts shrink first, else 422 `context_too_large`); truncated (`finish_reason=length`) or context-filling replies are never parsed; corrections carry only the latest output plus grouped feedback (one line per root cause); identical consecutive outputs stop planning (`repeated_identical_output`); a model `select_columns` placed before steps that use dropped columns is moved last; model steps already covered by answered steps are dropped | The failed run grew 1.3 k → 3.8 k → 5.8 k prompt tokens, repeated one root cause 15 times per correction and repeated identical output; all of this was avoidable without weakening any validator | M3.1 |
+| D54 | `unsupported` is a distinct version status (model returns `unsupported_reasons`; migration `0009`) | "Cannot be done with the allowlist" (joins, aggregation) is neither a clarification nor an invalid plan; users need the reason, not a failure | M3.1 |
+| D49 | M4 reads plans only through `services.pipelines.spec_for_compilation`: workspace-scoped, `valid` only, re-parsed and re-hashed against `spec_hash`, no data access, no LLM; `requires_review` is passed through for M6 | One authorised, immutable hand-off; the compiler reuses `PipelineSpec` and needs no new validation infrastructure | M3 gate / M4 |
+| D55 | M4 compiler is pure and deterministic (no DB, network, clock, LLM or records); it re-runs the M3 validator and schema flow on the spec before generating, and emits only literals plus calls into a bundled runtime (pandas, PySpark) or fixed quoted SQL templates | Byte-identical reproducible packages; the same validation boundary for LLM, clarification-built and reordered plans; no injection surface | M4 |
+| D56 | Explicit target capability matrix; unrepresentable semantics (mean/median fills on non-float, float→decimal, float/decimal/timestamp→string casts, PySpark postgres writes) are rejected with `422 compile_unsupported`, never approximated | Exact cross-target semantics are verifiable; approximate code would silently change results | M4 |
+| D57 | Artifacts: one row per (version, target, compiler version) + a zip in `ObjectStorage` under `ws/<ws>/artifacts/...`, sha256-checked on read, count/size bounded, deletable; any change to generated bytes bumps `COMPILER_VERSION` (now 1.1.0) | Idempotent compile, tenant-scoped storage, bounded growth, no stale package served for new compiler output | M4 |
+| D58 | Review-required versions compile for inspection only: package download refused (`409 review_required`), manifest `runnable_release: blocked`, `approved: false` always, and the generated code itself refuses to run (no override) | A policy-weakened plan is never represented as execution-ready, even if its code is copied out of the preview | M4 |
+| D59 | Portable bindings: input/output/rejected via CLI flags or `DATAPILOT_*` env, postgres credentials via `DATAPILOT_CONNECTION_<ID>`, SQL input from psql stdin; no paths, credentials or DataPilot URLs in packages; schema-only packages declare `binding_required` | Packages run on private infrastructure (D42) without DataPilot connectivity; schema-only plans stay unbound inside DataPilot | M4 |
+| D60 | M4.1 data intelligence is deterministic and model-free: bounded record-level analysis of authorised datasets (sampling, candidate pruning, check/time budgets, explicit incomplete state) and metadata-only observations for schema-only sources; evidence graded `record_verified`/`statistical`/`metadata`/`name_heuristic` | Evidence that can be checked and reproduced; no new mandatory inference; schema-only never implies inspected records | M4.1 |
+| D61 | Composite/redundancy claims require exact reconstruction from the parts on analysed rows; correlation and outlier fences only produce advisories | Coincidental cardinality or association never justifies deletion | M4.1 |
+| D62 | Recommendations become M3.1 clarification questions (`source: intelligence`) with server-stored effects; consequential ones are never preselected, unanswered ones never applied, unsupported ones disclosed, not approximated | One clarification mechanism; explicit authorisation for inferred consequential changes | M4.1 |
+| D63 | Confirmed decisions (answers, explicit drop/keep instructions, carried rejections) are enforced deterministically and verified by a coverage check; violations are errors; nothing accepted → `nothing_accepted` without inference | Fixes the observed "acknowledged but omitted" failure without NL intent verification (M5) | M4.1 |
+| D65 | Spec 1.1 separates row-level validation (step `on_failure`/`on_error`) from a pipeline-level failure policy (`reject_and_continue` default, `reject_and_warn`, `reject_and_fail_above_threshold`, `strict`) evaluated after all steps with integer basis-point arithmetic shared by API, UI and runtimes; 1.0 keeps the legacy `max_rejected_ratio` model, bytes and hash; precedence: operation `fail_pipeline` > pipeline policy; a policy-backed policy (reference to `quality`) is a floor. Compiler 1.2.0 | The fixed 5 % ratio failed legitimate cleaning runs and conflated "is this row valid" with "should this run fail"; historical versions must not change meaning | M4.1 refinement |
+| D64 | Analysis cache on the workspace-scoped dataset row (`datasets.intelligence`, migration 0011) keyed by analysis version, budget, checksum and schema fingerprint; only decisions (column names + actions) reach the model | No stale or cross-tenant reports; no record values or evidence in prompts | M4.1 |
 | D37 | Client IP for limits: `X-Forwarded-For` honoured only when the socket peer is in `TRUSTED_PROXIES`, taking the right-most untrusted hop; uvicorn `--proxy-headers` is not used | Spoofed headers from clients cannot choose a rate-limit identity | M2.5C |
 
 ## 3. Frontend ↔ backend communication
@@ -144,17 +182,23 @@ sequenceDiagram
     A-->>B: 200 {status: ready} / 503 {status: not_ready} + X-Request-ID
 ```
 
-## 4. AI workflow [M2 RAG implemented; M3–M5 planned]
+## 4. AI workflow [M2 RAG, M3 planning, M4 compilation and M4.1 data intelligence implemented; M5 planned]
+
+M4.1 inserts a deterministic intelligence step before planning (analysis → objective-aware
+recommendations → decision questions → enforced and verified decisions); see
+[intelligence.md](intelligence.md).
 
 Principles:
 - Use LangGraph only where a workflow genuinely has multiple steps with state, branching,
   or retries (pipeline planning + validation-correction loop). Plain functions elsewhere.
-- One `LLMProvider` interface (`generate`, `generate_structured(schema)`, `embed` optional);
-  provider chosen by config. Calls are logged with latency/token counts, never with secrets.
+- One `LLMProvider` interface (`complete(ChatRequest)`); structured output is requested with
+  the optional `ChatRequest.response_format`. Every workspace call goes through `MeteredLLM`
+  (quota + `llm_usage_events`), never logged with prompts or secrets.
 - Structured output is validated against Pydantic models; invalid output triggers a bounded
   number of repair attempts, then a surfaced failure (never silent acceptance).
-- Untrusted content (documents, dataset samples, user text) is passed as delimited data and
-  never concatenated into system instructions.
+- Untrusted content (documents, schema metadata, policy notes, user text) is passed as delimited
+  data and never concatenated into system instructions. Planning prompts never contain records
+  or sample values (D44).
 
 ```mermaid
 flowchart TD
@@ -168,6 +212,15 @@ flowchart TD
     validate -- valid --> compile[Deterministic compiler → SQL / Python / YAML]
     compile --> review[Human review & approval]
 ```
+
+**Implemented in M3** (`app/pipelines/planner.py`, D38-D41): `analyze_requirement` (deterministic;
+too-short requirements ask for clarification without a model call) → `inspect_dataset` →
+`retrieve_policies` (the existing `KnowledgeRetriever`, workspace-scoped, optional document
+filter, `PIPELINE_POLICY_TOP_K`, context capped at `PIPELINE_POLICY_MAX_CHARS`) →
+`generate_plan` (metered model call, `PIPELINE_LLM_MAX_TOKENS`) → `validate_plan` (Pydantic +
+schema-flow validation) → `prepare_correction` (findings fed back) → … → `finalize`. At most
+`PIPELINE_MAX_INFERENCE_ATTEMPTS` (default 3) model calls per plan. Requirement, dataset
+profile and policy excerpts are delimited data blocks that cannot close their own tags.
 
 ## 5. RAG architecture [Implemented M2]
 
