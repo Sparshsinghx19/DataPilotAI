@@ -146,6 +146,7 @@ flowchart LR
 | D61 | Composite/redundancy claims require exact reconstruction from the parts on analysed rows; correlation and outlier fences only produce advisories | Coincidental cardinality or association never justifies deletion | M4.1 |
 | D62 | Recommendations become M3.1 clarification questions (`source: intelligence`) with server-stored effects; consequential ones are never preselected, unanswered ones never applied, unsupported ones disclosed, not approximated | One clarification mechanism; explicit authorisation for inferred consequential changes | M4.1 |
 | D63 | Confirmed decisions (answers, explicit drop/keep instructions, carried rejections) are enforced deterministically and verified by a coverage check; violations are errors; nothing accepted → `nothing_accepted` without inference | Fixes the observed "acknowledged but omitted" failure without NL intent verification (M5) | M4.1 |
+| D66 | M5 validation is deterministic (no LLM extraction yet): narrow pattern extraction with `unparsed` → not verifiable → review, an independent oracle for synthetic tests, PostgreSQL synthetic runs only against an isolated database, reports bound to spec/validator/compiler/policy-context hashes | A model may not certify its own plan; false approvals are worse than reviews; the system-of-record database is never an execution target | M5 |
 | D65 | Spec 1.1 separates row-level validation (step `on_failure`/`on_error`) from a pipeline-level failure policy (`reject_and_continue` default, `reject_and_warn`, `reject_and_fail_above_threshold`, `strict`) evaluated after all steps with integer basis-point arithmetic shared by API, UI and runtimes; 1.0 keeps the legacy `max_rejected_ratio` model, bytes and hash; precedence: operation `fail_pipeline` > pipeline policy; a policy-backed policy (reference to `quality`) is a floor. Compiler 1.2.0 | The fixed 5 % ratio failed legitimate cleaning runs and conflated "is this row valid" with "should this run fail"; historical versions must not change meaning | M4.1 refinement |
 | D64 | Analysis cache on the workspace-scoped dataset row (`datasets.intelligence`, migration 0011) keyed by analysis version, budget, checksum and schema fingerprint; only decisions (column names + actions) reach the model | No stale or cross-tenant reports; no record values or evidence in prompts | M4.1 |
 | D37 | Client IP for limits: `X-Forwarded-For` honoured only when the socket peer is in `TRUSTED_PROXIES`, taking the right-most untrusted hop; uvicorn `--proxy-headers` is not used | Spoofed headers from clients cannot choose a rate-limit identity | M2.5C |
@@ -182,7 +183,7 @@ sequenceDiagram
     A-->>B: 200 {status: ready} / 503 {status: not_ready} + X-Request-ID
 ```
 
-## 4. AI workflow [M2 RAG, M3 planning, M4 compilation and M4.1 data intelligence implemented; M5 planned]
+## 4. AI workflow [M2 RAG, M3 planning, M4 compilation, M4.1 data intelligence and M5 validation implemented]
 
 M4.1 inserts a deterministic intelligence step before planning (analysis → objective-aware
 recommendations → decision questions → enforced and verified decisions); see
@@ -261,19 +262,20 @@ stateDiagram-v2
 
 Every edit creates a new immutable spec version. Approval binds to a specific version hash.
 
-## 7. Validation architecture [Planned M5]
+## 7. Validation architecture [Implemented M5]
 
-Layered, each producing machine-readable findings (`severity`, `code`, `path`, `message`):
-
-1. **Structural** — Pydantic `PipelineSpec` parse (types, required fields, enums).
-2. **Allowlist** — every operation type is registered; parameters match its schema.
-3. **Schema flow** — simulate column sets/types through each step; references to missing
-   columns, incompatible casts, or type mismatches fail.
-4. **Policy** — destinations are approved connections; no disallowed columns (e.g. PII
-   rules); resource limits within bounds.
-5. **Generated code** — syntax check (`ast.parse`, SQL parser), forbidden constructs scan,
-   compiled output matches the spec hash.
-6. **Data quality (dry run)** — optional run on a sample in the sandbox.
+Details: [validation.md](validation.md). `POST /pipelines/{id}/versions/{v}/validation` runs, in
+a bounded worker thread and without any model call: structural re-validation and hash check;
+requirement coverage (deterministic constraint extraction from the requirement, revision
+instructions and clarification decisions, compared with the spec); M4.1 decision coverage;
+policy compliance (cited excerpts, policy notes, baseline policy-backed constraints; modality
+aware; conflicts surfaced, never auto-resolved); semantic analysis (proven errors vs risks,
+untraced destructive steps); synthetic testing (generated fixtures, independent oracle, pandas
+subprocess, PostgreSQL in throwaway schemas only with an isolated `VALIDATION_SQL_URL`, YAML
+round trip, PySpark compile-only); target compatibility; impact assessment; and the readiness
+gate (`ready_for_approval | review_required | validation_failed | insufficient_evidence |
+unsupported`). Reports are immutable rows bound to spec hash, validator version, compiler
+version and policy-context digest; stale reports never count as ready.
 
 ## 8. Execution worker architecture [Planned M6]
 

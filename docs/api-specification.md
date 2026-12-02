@@ -290,5 +290,17 @@ new findings `decision_enforced`, `rejected_recommendation_restored`,
   `planning.prompt_tokens`/`completion_tokens` are `0` when no model call was made and `null`
   only when calls were made but the provider did not report usage. `planning.failure_policy`
   records the requested and applied policy.
-- `GET /pipelines/compiler`: `compiler_version` 1.2.0, `spec_versions` `["1.0", "1.1"]`,
+- `GET /pipelines/compiler`: `compiler_version` 1.2.1, `spec_versions` `["1.0", "1.1"]`,
   `failure_policies` per target.
+
+### Validation and readiness (M5)
+
+| Method & path | Request | Success | Errors |
+|---|---|---|---|
+| `POST /pipelines/{id}/versions/{v}/validation` | query `refresh` (bool). Writer role; CSRF; `upload` rate-limit bucket; no model call | `201` new report, `200` cached report with identical bindings: `ValidationReportResponse` (`outcome`, `ready`, `stale`, `stale_reasons`, `cached`, `spec_hash`, `validator_version`, `compiler_version`, `policy_context_hash`, `report` with `checks`, `summary`, `requirements[]`, `policies[]`, `issues[]`, `synthetic`, `targets`, `impact`, `artifacts`, `metrics`, `limitations`) | 404 (other workspace / unknown), 409 `version_not_valid`, 503 `validation_busy`, 401/403 |
+| `GET /pipelines/{id}/versions/{v}/validation` | — | `200` latest report with current staleness | 404 `validation_not_found` |
+| `GET /pipelines/{id}/validations` | — | `200` `{items: [{id, version, outcome, created_at, validator_version, compiler_version, stale, summary}]}` | 404 |
+
+`outcome`: `ready_for_approval | review_required | validation_failed | insufficient_evidence |
+unsupported`. `ready` is true only for a non-stale `ready_for_approval`. Readiness is not
+approval (M6).

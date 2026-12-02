@@ -472,12 +472,26 @@ Pipeline Builder "Data quality & failure policy" section (selector, exact counts
 revision) and updated headers; composite-column recommendation wording bound to evidence.
 See the completion report in the session for verification details.
 
-## M5 — Pipeline validation
+## M5 — Pipeline validation, policy compliance and execution readiness
 
-Scope: validation layers (structural, allowlist, schema flow, policy, generated-code checks,
-optional sample dry run), findings model, UI report, feedback loop into M3 repair.
+### M5 status (2026-12-03) — implemented and verified
 
-Acceptance: exhaustive negative tests; any error-severity finding blocks approval.
+Delivered ([validation.md](validation.md)): `app/validation/` (extract, coverage, semantic,
+oracle, synthetic, impact, engine; validator 1.0.0), `PipelineValidationReport` + migration
+`0012`, `POST/GET /pipelines/{id}/versions/{v}/validation`, `GET /pipelines/{id}/validations`,
+settings `VALIDATION_SQL_URL` / `VALIDATION_MAX_CONCURRENT`, Pipeline Builder "Validation &
+readiness" workspace (outcome, separated checks, blocking/review issues with suggested revision
+instructions, requirement and policy coverage with evidence, synthetic runs and fixtures, impact,
+limitations), `evals/validation.py` (dev/holdout + mutation sensitivity) and M5 verdicts in
+`evals/pipeline_planning.py`. Synthetic testing found a real pandas runtime bug (empty frames)
+fixed in compiler 1.2.1.
+
+Remaining (honest): extraction is pattern-based (no LLM extraction); policy compliance covers
+cited excerpts/notes only; synthetic runs execute on the API host as bounded subprocesses (the
+M6 sandbox is the real boundary); PySpark compile-only.
+
+**M6 readiness: CONDITIONAL GO** — M6 approval must require a non-stale `ready_for_approval`
+report whose bindings match the artifact being executed, and must run in the sandbox.
 
 ## M6 — Pipeline execution
 

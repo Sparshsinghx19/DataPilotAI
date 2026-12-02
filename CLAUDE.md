@@ -58,8 +58,13 @@ explicit answer; never claim record evidence from names, metadata or samples bey
 correlation never justifies deletion; accepted decisions must pass `decisions.verify`.
 **M4.1 refinement**: spec 1.1 `quality.failure_policy` (`app/pipelines/quality.py`; basis-point
 arithmetic mirrored in `apps/web/src/lib/quality.ts` and every runtime); spec 1.0 documents keep
-the legacy `max_rejected_ratio` model and hash (never migrate them silently); compiler 1.2.0.
-Next: M5 (only when asked); P1 items in
+the legacy `max_rejected_ratio` model and hash (never migrate them silently); compiler 1.2.1 (1.2.1: empty-frame fix found by M5 synthetic tests).
+**M5 implemented** (`docs/validation.md`): `app/validation/` deterministic validation (no model
+call): requirement/decision coverage, policy compliance, semantic checks, synthetic tests against
+an independent oracle (`oracle.py` must never import `app.compiler`), impact, readiness gate;
+reports bound to spec/validator/compiler/policy-context hashes (stale → never ready). Bump
+`VALIDATOR_VERSION` when verdict logic changes. Never tune on `evals.validation` HOLDOUT.
+Next: M6 (only when asked); P1 items in
 `docs/saas-architecture.md` remain before launch. Check `docs/implementation-roadmap.md` before assuming
 anything exists.
 
