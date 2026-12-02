@@ -13,10 +13,10 @@ export default function PipelineBuilderPage() {
     <>
       <PageHeader
         title={platformModule.label}
-        description="Describe a data requirement; DataPilot analyses the data, proposes evidence-backed recommendations for you to accept or reject, and builds a validated, policy-grounded plan from allowlisted operations. Valid plans compile deterministically to pandas, PostgreSQL SQL, PySpark and YAML. Running pipelines on the platform arrives with M6."
+        description="Describe a data requirement; DataPilot analyses the data, proposes evidence-backed recommendations for you to accept or reject, and builds a validated, policy-grounded plan from allowlisted operations. Valid plans compile deterministically to pandas, PostgreSQL SQL, PySpark and YAML and are validated against your requirements, cited policies and synthetic tests before approval. Running pipelines on the platform arrives with M6."
         meta={
           <Badge variant="outline" className="text-xs">
-            M3–M4.1 · execution in M6
+            M3–M5 · execution in M6
           </Badge>
         }
       />

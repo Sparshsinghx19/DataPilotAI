@@ -73,6 +73,7 @@ export const platformModules: PlatformModule[] = [
       "Human-in-the-loop planning: you accept or reject every consequential change",
       "Deterministic validation of allowlisted operations and data quality policies",
       "Multi-target compilation to pandas, PostgreSQL SQL, PySpark and YAML",
+      "Requirement, policy, semantic and synthetic validation with a readiness gate",
       "Execution with recorded human approval arrives in M6",
     ],
   },

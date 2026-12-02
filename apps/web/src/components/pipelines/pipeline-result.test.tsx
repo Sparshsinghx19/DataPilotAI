@@ -13,6 +13,10 @@ vi.mock("@/lib/api/artifacts", () => ({
   downloadPackage: vi.fn(),
   saveBlob: vi.fn(),
 }));
+vi.mock("@/lib/api/validation", () => ({
+  getValidation: vi.fn().mockResolvedValue(null),
+  validateVersion: vi.fn(),
+}));
 vi.mock("@/lib/api/pipelines", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/pipelines")>()),
   revisePipeline: api.revisePipeline,

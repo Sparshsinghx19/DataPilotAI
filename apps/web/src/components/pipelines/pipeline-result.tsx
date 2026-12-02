@@ -17,6 +17,7 @@ import {
 import { ClarificationForm } from "@/components/pipelines/clarification-form";
 import { CodeWorkspace } from "@/components/pipelines/code-workspace";
 import { FailurePolicySection } from "@/components/pipelines/failure-policy";
+import { ValidationWorkspace } from "@/components/pipelines/validation-workspace";
 import { policyInfo } from "@/lib/quality";
 import { PlanningProgress, usePlanningTimer } from "@/components/pipelines/plan-form";
 import { endpointLabel } from "@/components/pipelines/source-inputs";
@@ -506,6 +507,18 @@ export function PipelineResult({
       ) : null}
 
       {version.status === "valid" && spec ? (
+        <ValidationWorkspace
+          key={`validation-${version.pipeline_id}-${version.version}`}
+          pipelineId={version.pipeline_id}
+          version={version.version}
+          onSuggest={(text) => {
+            setInstruction(text);
+            document.getElementById("revise-instruction")?.focus();
+          }}
+        />
+      ) : null}
+
+      {version.status === "valid" && spec ? (
         <CodeWorkspace key={`code-${version.pipeline_id}-${version.version}`} pipelineId={version.pipeline_id} version={version.version} />
       ) : null}
 
@@ -607,6 +620,7 @@ export function PipelineResult({
                     : "e.g. Also trim whitespace in the country column."
                 }
                 aria-label="Revision instruction"
+                id="revise-instruction"
                 disabled={version.status === "clarification_required"}
                 required
               />
