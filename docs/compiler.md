@@ -104,6 +104,9 @@ exact issues) by `GET /api/v1/pipelines/{id}/versions/{n}/artifacts`.
   `dp_input`, PySpark joins the raw frame). `fail_pipeline` stops the run.
   `cast_types.on_error`: `reject_row`, `fail_pipeline` or `set_null`. A record is rejected at
   most once (first rejecting step).
+- **Empty inputs (1.2.1).** Rows are selected by position, so zero-row and all-rejected inputs
+  keep every column (1.2.0 crashed on them when a filter, deduplication or drop step followed;
+  found by M5 synthetic testing).
 - **Failure policy (spec 1.1, compiler ≥ 1.2.0).** After all steps and before any write,
   `apply_failure_policy` (pandas/pyspark) or the `dp_summary` DO block (SQL) evaluates
   `quality.failure_policy` with integer basis points: limit `floor(rows_read × bp / 10000)`,

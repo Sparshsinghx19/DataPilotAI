@@ -40,7 +40,7 @@ from typing import Any
 
 import pandas as pd
 
-RUNTIME_VERSION = "1.2.0"
+RUNTIME_VERSION = "1.2.1"
 ROW = "_dp_row"
 NULL_TOKENS = frozenset(
     {
@@ -440,6 +440,12 @@ def write_postgres(
 # --------------------------------------------------------------------------- steps
 
 
+def _rows(frame: pd.DataFrame, keep: Sequence[bool]) -> pd.DataFrame:
+    """Rows where ``keep`` is true, by position. (``frame[[]]`` would select zero *columns* on an
+    empty frame, so a boolean list is never used as a column indexer.)"""
+    return frame.iloc[[i for i, k in enumerate(keep) if k]]
+
+
 def _mask(frame: pd.DataFrame, fn: Callable[[dict[str, Any]], bool]) -> list[bool]:
     records: list[dict[str, Any]] = frame.to_dict("records")  # type: ignore[assignment]
     return [bool(fn(record)) for record in records]
@@ -460,7 +466,7 @@ def _apply_failure(
     if on_failure == "fail_pipeline":
         raise PipelineFailure(step, f"{sum(violation)} row(s): {reason}")
     rejected.add(frame, violation, step, reason, column)
-    return frame[[not v for v in violation]]
+    return _rows(frame, [not v for v in violation])
 
 
 def select_columns(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
@@ -484,12 +490,12 @@ def remove_duplicates(frame: pd.DataFrame, subset: Sequence[str] | None, keep: s
         if key not in seen:
             seen.add(key)
             keep_rows[i] = True
-    return ordered[keep_rows]
+    return _rows(ordered, keep_rows)
 
 
 def drop_missing(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
     keep = _mask(frame, lambda r: all(r[c] is not None for c in columns))
-    return frame[keep]
+    return _rows(frame, keep)
 
 
 def fill_constant(
@@ -561,7 +567,7 @@ def cast_types(
             rejected.add(
                 frame.iloc[[i]], [True], step, first_reason[i] or "cast failed", first_column[i]
             )
-    return frame[[not f for f in failed]]
+    return _rows(frame, [not f for f in failed])
 
 
 def trim_whitespace(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
@@ -601,7 +607,7 @@ def filter_rows(
 ) -> pd.DataFrame:
     join = all if combine == "and" else any
     keep = _mask(frame, lambda r: join(_condition(r, c, op, v) for c, op, v in conditions))
-    return frame[keep]
+    return _rows(frame, keep)
 
 
 def validate_not_null(frame: pd.DataFrame, columns: Sequence[str], **kw: Any) -> pd.DataFrame:

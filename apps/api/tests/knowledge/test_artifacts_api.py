@@ -293,7 +293,7 @@ def test_authentication_and_csrf(h: Harness) -> None:
 
 def test_capability_matrix_endpoint(h: Harness) -> None:
     body = h.client.get(f"{API}/pipelines/compiler").json()
-    assert body["compiler_version"] == "1.2.0"
+    assert body["compiler_version"] == "1.2.1"
     assert body["spec_versions"] == ["1.0", "1.1"]
     assert set(body["failure_policies"]) >= {"reject_and_continue", "strict", "legacy_max_ratio"}
     assert set(body["targets"]) == {"pandas", "sql", "pyspark", "yaml"}
