@@ -13,8 +13,9 @@ import pytest
 from pydantic import SecretStr
 
 from app.knowledge import llm as llm_module
-from app.knowledge.llm import OpenAICompatibleProvider, create_llm_provider
+from app.knowledge.llm import OllamaProvider, OpenAICompatibleProvider, create_llm_provider
 from app.knowledge.types import ChatMessage, ChatRequest, LLMError
+from app.services.usage import provider_name
 from tests.conftest import make_settings
 
 BASE = "http://llm.test/v1"
@@ -326,3 +327,127 @@ def test_create_llm_provider() -> None:
     assert isinstance(provider, OpenAICompatibleProvider)
     assert provider.model == "qwen"
     asyncio.run(provider.aclose())
+
+
+# ---------------------------------------------------------------------------- native Ollama
+
+
+def make_ollama(handler: Handler) -> OllamaProvider:
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    return OllamaProvider(
+        base_url="http://ollama.test",
+        model="qwen3.5:4b",
+        api_key=None,
+        timeout_seconds=10,
+        max_retries=0,
+        context_tokens=8192,
+        client=client,
+    )
+
+
+def test_ollama_native_payload_and_parse() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/api/chat"
+        seen.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            json={
+                "model": "qwen3.5:4b",
+                "message": {"role": "assistant", "content": ' {"ok": true} ', "thinking": "hmm"},
+                "done_reason": "stop",
+                "prompt_eval_count": 1200,
+                "eval_count": 300,
+            },
+        )
+
+    provider = make_ollama(handler)
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    request = ChatRequest(
+        messages=[ChatMessage(role="user", content="hi")],
+        temperature=0.0,
+        max_tokens=2048,
+        response_format={"type": "json_schema", "json_schema": {"name": "x", "schema": schema}},
+        think=False,
+    )
+    result = run(provider, lambda: provider.complete(request))
+    [payload] = seen
+    assert payload["format"] == schema
+    assert payload["think"] is False
+    assert payload["stream"] is False
+    assert payload["options"] == {"temperature": 0.0, "num_predict": 2048, "num_ctx": 8192}
+    assert result.content == '{"ok": true}'
+    assert (result.prompt_tokens, result.completion_tokens) == (1200, 300)
+    assert result.finish_reason == "stop"
+    assert result.thinking_chars == 3
+    assert provider_name(provider) == "ollama"
+
+
+def test_ollama_truncation_is_reported_not_hidden() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        assert "think" not in body  # unset: model default
+        assert body["format"] == "json"
+        return httpx2.Response(
+            200,
+            json={"message": {"content": ""}, "done_reason": "length", "eval_count": 2048},
+        )
+
+    provider = make_ollama(handler)
+    request = ChatRequest(
+        messages=[ChatMessage(role="user", content="hi")],
+        temperature=0.0,
+        max_tokens=2048,
+        response_format={"type": "json_object"},
+    )
+    result = run(provider, lambda: provider.complete(request))
+    assert result.finish_reason == "length"
+    assert result.content == ""
+
+
+def test_ollama_empty_reply_without_truncation_is_invalid() -> None:
+    provider = make_ollama(
+        lambda _: httpx2.Response(200, json={"message": {"content": " "}, "done_reason": "stop"})
+    )
+    with pytest.raises(LLMError) as excinfo:
+        complete(provider)
+    assert excinfo.value.code == "llm_invalid_response"
+
+
+def test_factory_selects_provider() -> None:
+    ollama = create_llm_provider(
+        make_settings(llm_base_url="http://127.0.0.1:11434", llm_provider="ollama")
+    )
+    assert isinstance(ollama, OllamaProvider)
+    generic = create_llm_provider(make_settings(llm_base_url="http://x/v1"))
+    assert type(generic) is OpenAICompatibleProvider
+
+
+def test_ollama_runner_crash_is_retried_once(no_sleep: list[float]) -> None:
+    replies = iter(
+        [
+            httpx2.Response(500, json={"error": "llama-server process has terminated"}),
+            httpx2.Response(200, json={"model": "", "message": {"content": ""}, "done": False}),
+            httpx2.Response(200, json={"message": {"content": "{}"}, "done": True}),
+        ]
+    )
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: next(replies)))
+    provider = OllamaProvider(
+        base_url="http://ollama.test",
+        model="qwen3.5:4b",
+        api_key=None,
+        timeout_seconds=10,
+        max_retries=1,
+        context_tokens=8192,
+        client=client,
+    )
+    result = complete(provider)
+    assert result.content == "{}"
+
+
+def test_ollama_runner_crash_without_retries_fails_cleanly() -> None:
+    provider = make_ollama(lambda _: httpx2.Response(500, json={"error": "bad_alloc"}))
+    with pytest.raises(LLMError) as excinfo:
+        complete(provider)
+    assert excinfo.value.code == "llm_unavailable"

@@ -36,6 +36,8 @@ def _optional_int(value: object) -> int | None:
 class OpenAICompatibleProvider:
     """``LLMProvider`` over ``POST {base_url}/chat/completions`` (non-streaming)."""
 
+    retryable_status: frozenset[int] = RETRYABLE_STATUS
+
     def __init__(
         self,
         *,
@@ -70,15 +72,24 @@ class OpenAICompatibleProvider:
             headers["Authorization"] = f"Bearer {self._api_key.get_secret_value()}"
         return headers
 
-    async def complete(self, request: ChatRequest) -> ChatResult:
-        payload = {
+    def _payload(self, request: ChatRequest) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "model": self._model,
             "messages": [{"role": m.role, "content": m.content} for m in request.messages],
             "temperature": request.temperature,
             "max_tokens": request.max_tokens,
             "stream": False,
         }
-        url = f"{self._base_url}/chat/completions"
+        if request.response_format is not None:
+            payload["response_format"] = request.response_format
+        return payload
+
+    def _endpoint(self) -> str:
+        return f"{self._base_url}/chat/completions"
+
+    async def complete(self, request: ChatRequest) -> ChatResult:
+        payload = self._payload(request)
+        url = self._endpoint()
         attempts = self._max_retries + 1
         start = time.perf_counter()
         response: httpx2.Response | None = None
@@ -104,7 +115,7 @@ class OpenAICompatibleProvider:
                 self._log_failure("transport_error", None, start, attempt)
                 raise LLMError("llm_unavailable", "The language model is unavailable.") from exc
             else:
-                if response.status_code in RETRYABLE_STATUS:
+                if response.status_code in self.retryable_status:
                     retryable_code = "llm_unavailable"
 
             if retryable_code is None:
@@ -218,10 +229,121 @@ class OpenAICompatibleProvider:
             raise LLMError("llm_unavailable", "The language model is unavailable.")
 
 
+class OllamaProvider(OpenAICompatibleProvider):
+    """``LLMProvider`` over Ollama's native ``POST {base_url}/api/chat``.
+
+    Used instead of the OpenAI-compatible endpoint because only the native API exposes
+    grammar-constrained output from a JSON schema (``format``), an explicit thinking switch
+    (``think``) and the context window (``num_ctx``). Transport, retries and logging are inherited.
+    The response is still validated by the caller; constrained decoding cannot express
+    cross-field rules.
+    """
+
+    provider_name = "ollama"
+    # Ollama answers 500 when its llama.cpp runner crashes (observed intermittently with
+    # qwen3.5 on 0.40.19: std::bad_alloc); it restarts the runner, so one bounded retry helps.
+    retryable_status = frozenset({500, 502, 503, 504})
+
+    def __init__(self, *, context_tokens: int, think: bool | None = None, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._context_tokens = context_tokens
+        self._default_think = think
+
+    def _endpoint(self) -> str:
+        return f"{self._base_url}/api/chat"
+
+    def _payload(self, request: ChatRequest) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self._model,
+            "messages": [{"role": m.role, "content": m.content} for m in request.messages],
+            "stream": False,
+            "options": {
+                "temperature": request.temperature,
+                "num_predict": request.max_tokens,
+                "num_ctx": self._context_tokens,
+            },
+        }
+        fmt = request.response_format or {}
+        if fmt.get("type") == "json_schema":
+            schema = (fmt.get("json_schema") or {}).get("schema")
+            if isinstance(schema, dict):
+                payload["format"] = schema
+        elif fmt.get("type") == "json_object":
+            payload["format"] = "json"
+        think = request.think if request.think is not None else self._default_think
+        if think is not None:
+            payload["think"] = think
+        return payload
+
+    def _parse(self, response: httpx2.Response, start: float) -> ChatResult:
+        invalid = LLMError("llm_invalid_response", "The language model returned an invalid reply.")
+        try:
+            data: Any = response.json()
+            message = data["message"]
+            content = message.get("content") or ""
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            self._log_failure("invalid_json", response.status_code, start, None)
+            raise invalid from exc
+        if data.get("done") is False:
+            # A 200 with an unfinished, empty body: the runner died mid-request.
+            self._log_failure("incomplete", response.status_code, start, None)
+            raise LLMError("llm_unavailable", "The language model is unavailable.")
+        done_reason = data.get("done_reason")
+        finish = done_reason if isinstance(done_reason, str) else None
+        if not isinstance(content, str) or (not content.strip() and finish != "length"):
+            self._log_failure("empty_content", response.status_code, start, None)
+            raise invalid
+        thinking = message.get("thinking")
+        model = data.get("model")
+        return ChatResult(
+            content=content.strip(),
+            model=model if isinstance(model, str) and model else self._model,
+            latency_ms=round((time.perf_counter() - start) * 1000, 3),
+            prompt_tokens=_optional_int(data.get("prompt_eval_count")),
+            completion_tokens=_optional_int(data.get("eval_count")),
+            # "length": the output budget ran out; callers must not treat it as complete.
+            finish_reason=finish,
+            thinking_chars=len(thinking) if isinstance(thinking, str) else 0,
+        )
+
+    async def complete(self, request: ChatRequest) -> ChatResult:
+        for attempt in range(self._max_retries + 1):
+            try:
+                return await super().complete(request)
+            except LLMError as exc:
+                # Only the "runner died mid-request" case reaches here retryable; HTTP-level
+                # retries already happened inside the base implementation.
+                if exc.code != "llm_unavailable" or attempt >= self._max_retries:
+                    raise
+                await _sleep(BACKOFF_BASE_SECONDS * (2**attempt))
+        raise LLMError("llm_unavailable", "The language model is unavailable.")  # pragma: no cover
+
+    async def health_check(self) -> None:
+        timeout = min(HEALTH_CHECK_TIMEOUT_SECONDS, self._timeout_seconds)
+        try:
+            response = await self._client.get(
+                f"{self._base_url}/api/tags", timeout=httpx2.Timeout(timeout)
+            )
+        except httpx2.HTTPError as exc:
+            raise LLMError("llm_unavailable", "The language model is unavailable.") from exc
+        if response.status_code >= 400:
+            raise LLMError("llm_unavailable", "The language model is unavailable.")
+
+
 def create_llm_provider(settings: Settings) -> OpenAICompatibleProvider | None:
     """Build the configured provider, or None when no LLM is configured."""
     if settings.llm_base_url is None:
         return None
+    if settings.llm_provider == "ollama":
+        return OllamaProvider(
+            base_url=settings.llm_base_url,
+            model=settings.llm_model,
+            api_key=settings.llm_api_key,
+            timeout_seconds=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries,
+            context_tokens=settings.llm_context_tokens,
+            think=settings.llm_think,
+        )
     return OpenAICompatibleProvider(
         base_url=settings.llm_base_url,
         model=settings.llm_model,

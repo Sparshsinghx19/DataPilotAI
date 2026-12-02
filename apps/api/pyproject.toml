@@ -20,6 +20,8 @@ dependencies = [
     "httpx2>=2.16",
     "argon2-cffi>=23.1",
     "boto3>=1.35",
+    "langgraph>=0.2",
+    "pyyaml>=6.0,<7",
 ]
 
 [dependency-groups]
@@ -57,10 +59,21 @@ ignore = []
 
 [tool.ruff.lint.per-file-ignores]
 # B023: harness loops yield once; closures run inside the loop body.
-"tests/**" = ["S101", "S105", "S106", "B023"]
+"tests/**" = ["S101", "S105", "S106", "B023", "S311"]
+# Seeded synthetic datasets for the M4.1 evaluation (not security-relevant randomness).
+"evals/intelligence_datasets.py" = ["S311"]
+# Code generators: SQL is built from qi()/ql()-quoted identifiers and literals only (S608);
+# generated-source templates contain long lines (E501).
+"app/compiler/targets/sql_target.py" = ["S608", "E501"]
+"app/compiler/targets/*_target.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 packages = ["app"]
+
+[[tool.mypy.overrides]]
+# The PySpark target runtime is shipped in compiled packages; Spark is not a DataPilot dependency.
+module = ["pyspark", "pyspark.*"]
+ignore_missing_imports = true

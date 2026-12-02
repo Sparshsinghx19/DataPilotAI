@@ -190,7 +190,7 @@ class InMemoryVectorStore:
         return len(self.records)
 
 
-Reply = str | LLMError | Callable[[ChatRequest], str]
+Reply = str | LLMError | ChatResult | Callable[[ChatRequest], str]
 
 
 class ScriptedLLM:
@@ -214,6 +214,8 @@ class ScriptedLLM:
         reply = self._replies.pop(0)
         if isinstance(reply, LLMError):
             raise reply
+        if isinstance(reply, ChatResult):
+            return reply
         content = reply(request) if callable(reply) else reply
         return ChatResult(
             content=content,

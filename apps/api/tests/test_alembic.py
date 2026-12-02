@@ -52,9 +52,19 @@ def test_migration_revisions_discoverable_and_valid() -> None:
     cfg = get_alembic_config()
     script_dir = ScriptDirectory.from_config(cfg)
     head_rev = script_dir.get_current_head()
-    assert head_rev == "0005"
+    assert head_rev == "0011"
 
-    for rev, down in (("0005", "0004"), ("0004", "0003"), ("0003", "0002")):
+    for rev, down in (
+        ("0011", "0010"),
+        ("0010", "0009"),
+        ("0009", "0008"),
+        ("0008", "0007"),
+        ("0007", "0006"),
+        ("0006", "0005"),
+        ("0005", "0004"),
+        ("0004", "0003"),
+        ("0003", "0002"),
+    ):
         script = script_dir.get_revision(rev)
         assert script is not None
         assert script.down_revision == down
@@ -96,6 +106,8 @@ def test_alembic_offline_upgrade_and_downgrade_sql() -> None:
     for table in ("users", "workspaces", "workspace_members", "auth_sessions", "email_tokens"):
         assert f"CREATE TABLE {table}" in upgrade_out
     assert "CREATE TABLE llm_usage_events" in upgrade_out
+    assert "CREATE TABLE pipeline_versions" in upgrade_out
+    assert "ck_pipeline_versions_schema_source_has_no_dataset" in upgrade_out
     # Tenancy enforcement: per-workspace dedupe and same-workspace composite foreign keys.
     assert "uq_knowledge_documents_workspace_checksum" in upgrade_out
     assert "DROP CONSTRAINT uq_knowledge_documents_checksum_sha256" in upgrade_out
@@ -105,7 +117,7 @@ def test_alembic_offline_upgrade_and_downgrade_sql() -> None:
 
     downgrade_buffer = StringIO()
     cfg.stdout = downgrade_buffer
-    command.downgrade(cfg, "0005:base", sql=True)
+    command.downgrade(cfg, "0011:base", sql=True)
     downgrade_out = downgrade_buffer.getvalue()
     assert "DROP TABLE datasets" in downgrade_out
     assert "DROP TABLE knowledge_messages" in downgrade_out

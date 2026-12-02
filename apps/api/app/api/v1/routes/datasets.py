@@ -14,6 +14,7 @@ from app.api.deps import (
     WritableWorkspaceDep,
     rate_limit,
 )
+from app.intelligence.models import Objective
 from app.schemas.dataset import (
     DatasetListResponse,
     DatasetPreviewResponse,
@@ -21,6 +22,8 @@ from app.schemas.dataset import (
     DatasetResponse,
     DatasetSchemaResponse,
 )
+from app.schemas.pipeline import IntelligenceResponse
+from app.services import pipelines as pipeline_service
 from app.services.dataset import (
     get_dataset,
     get_dataset_preview,
@@ -136,3 +139,22 @@ async def get_dataset_preview_endpoint(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> DatasetPreviewResponse:
     return await get_dataset_preview(session, ctx, dataset_id, limit=limit, storage=storage)
+
+
+@router.get(
+    "/{dataset_id}/intelligence",
+    response_model=IntelligenceResponse,
+    summary="Evidence-backed findings and recommendations for a dataset (M4.1)",
+)
+async def get_dataset_intelligence_endpoint(
+    dataset_id: UUID,
+    session: DbSessionDep,
+    ctx: WorkspaceDep,
+    storage: ObjectStorageDep,
+    settings: SettingsDep,
+    objective: Annotated[Objective | None, Query()] = None,
+    target_column: Annotated[str | None, Query(max_length=128)] = None,
+) -> IntelligenceResponse:
+    return await pipeline_service.dataset_intelligence(
+        session, storage, settings, ctx, dataset_id, objective, target_column
+    )

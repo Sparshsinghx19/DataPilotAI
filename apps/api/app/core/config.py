@@ -6,6 +6,7 @@ reprs and never serialised by accident.
 """
 
 import ipaddress
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -105,6 +106,20 @@ class Settings(BaseSettings):
         description="e.g. http://localhost:11434/v1 (Ollama) or a hosted OpenAI-compatible URL. "
         "Unset disables answer generation (retrieval still works).",
     )
+    llm_provider: Literal["openai_compatible", "ollama"] = Field(
+        default="openai_compatible",
+        description="openai_compatible: POST {LLM_BASE_URL}/chat/completions (any vendor). "
+        "ollama: Ollama's native /api/chat (JSON-schema format, think switch, num_ctx); "
+        "LLM_BASE_URL is then the server root, e.g. http://127.0.0.1:11434.",
+    )
+    llm_context_tokens: int = Field(
+        default=8192, ge=1024, le=262_144, description="Context window (Ollama num_ctx)."
+    )
+    llm_think: bool | None = Field(
+        default=None,
+        description="Default thinking switch for reasoning models (Ollama provider) when a "
+        "request does not set one; unset keeps the model default.",
+    )
     llm_api_key: SecretStr | None = None
     llm_model: str = "qwen2.5:3b"
     llm_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
@@ -153,6 +168,45 @@ class Settings(BaseSettings):
     quota_max_concurrent_ingestion: int = Field(default=3, ge=1)
     dataset_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024, le=1024**3)
 
+    # --- Pipeline planning (Milestone 3) -------------------------------------
+    pipeline_max_inference_attempts: int = Field(
+        default=3, ge=1, le=5, description="LLM calls per plan, including corrections."
+    )
+    pipeline_llm_max_tokens: int = Field(default=2048, ge=256, le=8192)
+    pipeline_llm_temperature: float = Field(default=0.0, ge=0, le=1)
+    pipeline_llm_think: bool | None = Field(
+        default=False,
+        description="Thinking for reasoning models (Ollama provider): false = off (measured "
+        "faster with equal validity, see docs), true = on, unset = model default.",
+    )
+    pipeline_requirement_max_chars: int = Field(default=4000, ge=100, le=8000)
+    pipeline_policy_top_k: int = Field(default=6, ge=1, le=10)
+    pipeline_policy_max_chars: int = Field(default=6000, ge=500, le=20_000)
+    pipeline_prompt_max_columns: int = Field(default=200, ge=1, le=500)
+    pipeline_structured_output: Literal["json_schema", "json_object", "none"] = Field(
+        default="json_schema",
+        description="How structured output is requested from the provider; the response is "
+        "always validated with Pydantic regardless.",
+    )
+    pipeline_destination_connections: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Admin-registered Postgres connection ids a plan may write to "
+        "(comma-separated). Credentials are resolved by the M6 worker, never stored in specs.",
+    )
+
+    # --- Compiled artifacts (Milestone 4) -------------------------------------
+    artifact_max_per_workspace: int = Field(
+        default=200, ge=1, le=100_000, description="Stored compiled packages per workspace."
+    )
+    artifact_max_package_bytes: int = Field(default=2 * 1024 * 1024, ge=64 * 1024, le=50 * 1024**2)
+
+    # --- Data intelligence (Milestone 4.1): bounds of the record-level analysis -------------
+    intelligence_max_rows: int = Field(default=50_000, ge=100, le=1_000_000)
+    intelligence_max_columns: int = Field(default=200, ge=1, le=500)
+    intelligence_max_checks: int = Field(default=20_000, ge=100, le=1_000_000)
+    intelligence_time_budget_seconds: float = Field(default=10.0, gt=0, le=120)
+    intelligence_max_concurrent: int = Field(default=2, ge=1, le=16)
+
     # --- Backends (production requires the P1 implementations) -------------
     vector_backend: Literal["chroma"] = "chroma"
     storage_backend: Literal["local", "s3"] = "local"
@@ -185,6 +239,21 @@ class Settings(BaseSettings):
                 raise ValueError(f"CORS origin must start with http:// or https://: {origin!r}")
             normalised.append(origin.rstrip("/"))
         return normalised
+
+    @field_validator("pipeline_destination_connections", mode="before")
+    @classmethod
+    def _parse_connections(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("pipeline_destination_connections")
+    @classmethod
+    def _validate_connections(cls, values: list[str]) -> list[str]:
+        for value in values:
+            if not re.fullmatch(r"[a-z][a-z0-9_-]{1,63}", value):
+                raise ValueError(f"Invalid PIPELINE_DESTINATION_CONNECTIONS id: {value!r}")
+        return values
 
     @field_validator("trusted_proxies", mode="before")
     @classmethod

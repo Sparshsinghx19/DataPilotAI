@@ -2,7 +2,15 @@
 
 from fastapi import APIRouter
 
-from app.api.v1.routes import auth, datasets, documents, health, knowledge, workspace
+from app.api.v1.routes import (
+    auth,
+    datasets,
+    documents,
+    health,
+    knowledge,
+    pipelines,
+    workspace,
+)
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -11,3 +19,4 @@ api_router.include_router(datasets.router)
 api_router.include_router(documents.router)
 api_router.include_router(knowledge.router)
 api_router.include_router(workspace.router)
+api_router.include_router(pipelines.router)

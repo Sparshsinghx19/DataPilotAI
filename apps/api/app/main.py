@@ -125,6 +125,7 @@ def create_app(
                 f"{prefix}/datasets", settings.dataset_max_bytes + _MULTIPART_OVERHEAD_BYTES
             ),
             BodyLimitRule(f"{prefix}/knowledge", _JSON_BODY_LIMIT_BYTES),
+            BodyLimitRule(f"{prefix}/pipelines", _JSON_BODY_LIMIT_BYTES),
             BodyLimitRule(f"{prefix}/auth", _AUTH_BODY_LIMIT_BYTES),
         ],
     )

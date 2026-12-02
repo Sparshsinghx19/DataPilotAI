@@ -267,6 +267,13 @@ class ChatRequest:
     messages: list[ChatMessage]
     temperature: float
     max_tokens: int
+    # Optional OpenAI-style structured output, e.g. {"type": "json_schema", "json_schema": {...}}
+    # or {"type": "json_object"}. Providers that cannot honour it may ignore it; callers must
+    # still validate the content.
+    response_format: dict[str, Any] | None = None
+    # Reasoning models: False disables thinking, True enables it, None keeps the model default.
+    # Providers without a thinking switch ignore it.
+    think: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -277,6 +284,7 @@ class ChatResult:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     finish_reason: str | None = None
+    thinking_chars: int | None = None  # reasoning text produced (not part of content)
 
 
 class LLMProvider(Protocol):

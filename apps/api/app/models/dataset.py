@@ -99,6 +99,13 @@ class Dataset(Base):
         default=None,
         doc="Quality summary: null percentages, distinct counts, duplicates, coercion errors.",
     )
+    intelligence: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+        default=None,
+        doc="Cached M4.1 data intelligence report (aggregates only; keyed by analysis version, "
+        "budget and checksum, recomputed when stale).",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

@@ -44,9 +44,17 @@ class UsageMeter:
         self._settings = settings
 
     async def reserve(
-        self, ctx: WorkspaceContext, *, operation: str, provider: str, model: str
+        self,
+        ctx: WorkspaceContext,
+        *,
+        operation: str,
+        provider: str,
+        model: str,
+        reserve_tokens: int | None = None,
     ) -> UUID:
-        reserve_tokens = self._settings.llm_max_tokens
+        """Hold quota for one call. ``reserve_tokens`` defaults to ``LLM_MAX_TOKENS``; callers
+        pass the request's own ``max_tokens`` so larger structured outputs are covered."""
+        reserve_tokens = reserve_tokens or self._settings.llm_max_tokens
         async with self._sessions() as session:
             await quotas.admit_ai_request(
                 session, self._settings, ctx.workspace_id, reserve_tokens=reserve_tokens
@@ -130,6 +138,7 @@ class MeteredLLM:
             operation=self._operation,
             provider=provider_name(self._inner),
             model=self._inner.model,
+            reserve_tokens=request.max_tokens,
         )
         started = time.perf_counter()
         try:
