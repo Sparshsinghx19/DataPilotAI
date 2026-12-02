@@ -1,0 +1,727 @@
+"""Compare structured constraints with the actual PipelineSpec (M5 requirement coverage and
+policy compliance share this checker).
+
+Only the specification counts: an assumption or description mentioning an operation never
+satisfies a constraint. Column references follow renames through the step list.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from app.compiler.analysis import Analysis, StepContext
+from app.pipelines import quality as quality_policy
+from app.pipelines.spec import (
+    CastTypesStep,
+    FilterRowsStep,
+    HandleMissingStep,
+    PipelineSpec,
+    QualityPolicy,
+    RemoveDuplicatesStep,
+    RenameColumnsStep,
+    TrimWhitespaceStep,
+    ValidateAllowedValuesStep,
+    ValidateNotNullStep,
+    ValidateRangeStep,
+    ValidateUniqueStep,
+)
+from app.validation.models import Constraint, CoverageItem
+
+NUMERIC = {"integer", "decimal", "float"}
+
+
+@dataclass
+class Plan:
+    spec: PipelineSpec
+    analysis: Analysis
+
+    def alias(self, column: str, upto: int | None = None) -> str:
+        """The name an input column has before step ``upto`` (None: at the output)."""
+        name = column
+        for ctx in self.analysis.steps[: upto if upto is not None else len(self.analysis.steps)]:
+            if isinstance(ctx.step, RenameColumnsStep) and name in ctx.step.params.mapping:
+                name = ctx.step.params.mapping[name]
+        return name
+
+    def touching(self, column: str, *types: type) -> list[StepContext]:
+        """Steps of the given types that act on the (renamed) column."""
+        found = []
+        for ctx in self.analysis.steps:
+            if types and not isinstance(ctx.step, types):
+                continue
+            if self.alias(column, ctx.index) in _step_columns(ctx.step):
+                found.append(ctx)
+        return found
+
+    @property
+    def output(self) -> set[str]:
+        return set(self.analysis.output_columns)
+
+
+def _step_columns(step: Any) -> set[str]:
+    p = step.params
+    if isinstance(step, CastTypesStep):
+        return set(p.casts)
+    if isinstance(step, FilterRowsStep):
+        return {c.column for c in p.conditions}
+    if isinstance(step, ValidateRangeStep | ValidateAllowedValuesStep):
+        return {p.column}
+    if isinstance(step, RemoveDuplicatesStep):
+        return set(p.subset or [])
+    if isinstance(step, RenameColumnsStep):
+        return set(p.mapping)
+    return set(getattr(p, "columns", None) or [])
+
+
+def _norm(value: Any) -> str:
+    try:
+        return str(Decimal(str(value)).normalize())
+    except (InvalidOperation, ValueError):
+        return str(value).strip()  # values compare case-sensitively in every target
+
+
+def _item(
+    c: Constraint,
+    status: str,
+    message: str,
+    evidence: list[str] | None = None,
+    code: str | None = None,
+    suggestion: str | None = None,
+) -> CoverageItem:
+    return CoverageItem(
+        constraint=c,
+        status=status,
+        message=message,
+        evidence=evidence or [],
+        code=code,
+        suggestion=suggestion,
+    )
+
+
+def check(c: Constraint, plan: Plan) -> CoverageItem:
+    if c.kind == "unparsed":
+        return _item(
+            c,
+            "not_verifiable",
+            "This instruction could not be turned into a checkable "
+            "rule; a reviewer must confirm the plan implements it.",
+            code="not_parsed",
+        )
+    if c.ambiguity and not c.columns and c.kind not in {"dedupe", "failure_policy", "filter"}:
+        return _item(c, "ambiguous", f"Ambiguous: {c.ambiguity}.", code="ambiguous_reference")
+    handler = _HANDLERS.get(c.kind)
+    if handler is None:
+        return _item(c, "unsupported", "No deterministic check exists for this rule.")
+    return handler(c, plan)
+
+
+def _cast(c: Constraint, plan: Plan) -> CoverageItem:
+    col, want = c.columns[0], c.params["type"]
+    accepted = NUMERIC if want == "numeric" else {want}
+    steps = plan.touching(col, CastTypesStep)
+    for ctx in steps:
+        got = ctx.step.params.casts[plan.alias(col, ctx.index)]
+        if got in accepted:
+            want_err = c.params.get("on_error")
+            if want_err and ctx.step.params.on_error != want_err:
+                return _item(
+                    c,
+                    "partially_satisfied",
+                    f"{col} is cast to {got}, but failures are handled with "
+                    f"{ctx.step.params.on_error} instead of {want_err}.",
+                    [ctx.step.id],
+                    "incorrect_failure_behaviour",
+                    f"Cast {col} to {got} and reject rows that cannot be converted.",
+                )
+            return _item(c, "satisfied", f"{col} is cast to {got}.", [ctx.step.id])
+    if steps:
+        got = steps[-1].step.params.casts[plan.alias(col, steps[-1].index)]
+        return _item(
+            c,
+            "violated",
+            f"{col} must become {want}, but the plan casts it to {got}.",
+            [s.step.id for s in steps],
+            "incorrect_type",
+            f"Cast {col} to {want} instead of {got}.",
+        )
+    source_type = dict(plan.analysis.input_columns).get(col)
+    if source_type in accepted:
+        return _item(c, "satisfied", f"{col} is already {source_type}; no cast is needed.")
+    return _item(
+        c,
+        "violated",
+        f"No step casts {col} to {want}.",
+        [],
+        "missing_transformation",
+        f"Cast {col} to {want}.",
+    )
+
+
+def _not_null(c: Constraint, plan: Plan) -> CoverageItem:
+    col = c.columns[0]
+    for ctx in plan.touching(col, ValidateNotNullStep):
+        return _item(
+            c, "satisfied", f"Rows with a missing {col} are {_verb(ctx.step)}.", [ctx.step.id]
+        )
+    for ctx in plan.touching(col, HandleMissingStep):
+        if ctx.step.params.strategy == "drop_row":
+            if c.params.get("action") == "reject":
+                return _item(
+                    c,
+                    "partially_satisfied",
+                    f"Rows with a missing {col} are silently removed (drop_row, counted as "
+                    "filtering) instead of rejected and reported.",
+                    [ctx.step.id],
+                    "filter_instead_of_validation",
+                    f"Reject rows where {col} is missing (validate_not_null).",
+                )
+            return _item(
+                c,
+                "satisfied",
+                f"Rows with a missing {col} are removed (drop_row; "
+                "counted as filtering, not rejection).",
+                [ctx.step.id],
+            )
+        return _item(
+            c,
+            "partially_satisfied",
+            f"Missing {col} values are filled "
+            f"({ctx.step.params.strategy}) instead of being rejected.",
+            [ctx.step.id],
+            "different_null_handling",
+            f"Reject rows with a missing {col}.",
+        )
+    return _item(
+        c,
+        "violated",
+        f"Nothing rejects rows with a missing {col}.",
+        [],
+        "missing_transformation",
+        f"Reject rows where {col} is missing.",
+    )
+
+
+def _verb(step: Any) -> str:
+    return (
+        "rejected"
+        if getattr(step.params, "on_failure", "reject_row") == "reject_row"
+        else "fatal (fail_pipeline)"
+    )
+
+
+def _bound_cmp(want: Any, got: Any, upper: bool) -> int:
+    """-1 looser, 0 equal, 1 stricter (None = no bound)."""
+    if want is None:
+        return 0 if got is None else 1
+    if got is None:
+        return -1
+    w, g = Decimal(str(want)), Decimal(str(got))
+    if w == g:
+        return 0
+    return (1 if g < w else -1) if upper else (1 if g > w else -1)
+
+
+def _range(c: Constraint, plan: Plan) -> CoverageItem:
+    col, p = c.columns[0], c.params
+    want = (
+        f"{col} {'≥' if p.get('inclusive', True) else '>'} {p['min']}"
+        if p.get("min") is not None
+        else ""
+    )
+    if p.get("max") is not None:
+        want += (" and " if want else f"{col} ") + f"≤ {p['max']}"
+    best: CoverageItem | None = None
+    for ctx in plan.touching(col, ValidateRangeStep):
+        sp = ctx.step.params
+        lo = _bound_cmp(p.get("min"), sp.min, upper=False)
+        hi = _bound_cmp(p.get("max"), sp.max, upper=True)
+        if (
+            p.get("min") is not None
+            and sp.min is not None
+            and Decimal(str(p["min"])) == Decimal(str(sp.min))
+            and sp.inclusive != p.get("inclusive", True)
+        ):
+            lo = 1 if not sp.inclusive else -1
+        if lo < 0 or hi < 0:
+            best = best or _item(
+                c,
+                "violated",
+                f"Expected {want}; the plan's range on {col} is looser "
+                f"(min {sp.min}, max {sp.max}).",
+                [ctx.step.id],
+                "missing_boundary",
+                f"Validate {want}.",
+            )
+            continue
+        if lo == 0 and hi == 0:
+            pre = _preempting_filter(plan, col, ctx.index, p)
+            if pre is not None and p.get("mode") != "filter":
+                return _item(
+                    c,
+                    "partially_satisfied",
+                    f"{want} is validated by {ctx.step.id}, but the earlier filter {pre} already "
+                    "removes those rows silently (and may remove valid ones), so nothing is "
+                    "rejected or reported.",
+                    [ctx.step.id, pre],
+                    "validation_preempted_by_filter",
+                    f"Remove the filter {pre} and keep the validation of {want}.",
+                )
+            if p.get("mode") == "filter":
+                return _item(
+                    c,
+                    "partially_satisfied",
+                    f"{want} is enforced by validation (rows are "
+                    "rejected) where a filter (rows silently removed) was requested.",
+                    [ctx.step.id],
+                    "validation_instead_of_filter",
+                )
+            return _item(c, "satisfied", f"{want} is validated.", [ctx.step.id])
+        best = _item(
+            c,
+            "partially_satisfied",
+            f"The plan's range on {col} (min {sp.min}, max "
+            f"{sp.max}) is stricter than requested ({want}).",
+            [ctx.step.id],
+            "stricter_than_requested",
+        )
+    for ctx in plan.touching(col, FilterRowsStep):
+        conds = [x for x in ctx.step.params.conditions if x.column == plan.alias(col, ctx.index)]
+        lo_ok = p.get("min") is None or any(
+            x.operator == ("gte" if p.get("inclusive", True) else "gt")
+            and _norm(x.value) == _norm(p["min"])
+            for x in conds
+        )
+        hi_ok = p.get("max") is None or any(
+            x.operator == "lte" and _norm(x.value) == _norm(p["max"]) for x in conds
+        )
+        if lo_ok and hi_ok and ctx.step.params.combine == "and":
+            if p.get("mode") == "validate":
+                return _item(
+                    c,
+                    "partially_satisfied",
+                    f"{want} is applied as a filter: violating rows "
+                    "are silently removed instead of rejected and reported.",
+                    [ctx.step.id],
+                    "filter_instead_of_validation",
+                    f"Validate {want} and reject violating rows.",
+                )
+            return _item(c, "satisfied", f"Rows outside {want} are filtered out.", [ctx.step.id])
+    return best or _item(
+        c,
+        "violated",
+        f"Nothing enforces {want}.",
+        [],
+        "missing_transformation",
+        f"Validate {want}.",
+    )
+
+
+def _preempting_filter(plan: Plan, col: str, before: int, p: dict[str, Any]) -> str | None:
+    """An earlier and-combined filter that already removes the values a range validation would
+    reject (so the validation can never reject anything)."""
+    for ctx in plan.analysis.steps[:before]:
+        if not isinstance(ctx.step, FilterRowsStep) or ctx.step.params.combine != "and":
+            continue
+        for x in ctx.step.params.conditions:
+            if (
+                x.column != plan.alias(col, ctx.index)
+                or x.value is None
+                or isinstance(x.value, list)
+            ):
+                continue
+            try:
+                v = Decimal(str(x.value))
+            except (InvalidOperation, ValueError):
+                continue
+            low, high = p.get("min"), p.get("max")
+            if low is not None and x.operator in {"gt", "gte"} and v >= Decimal(str(low)):
+                return str(ctx.step.id)
+            if high is not None and x.operator in {"lt", "lte"} and v <= Decimal(str(high)):
+                return str(ctx.step.id)
+            if x.operator == "not_null":
+                continue
+    return None
+
+
+def _allowed(c: Constraint, plan: Plan) -> CoverageItem:
+    col = c.columns[0]
+    want = {_norm(v) for v in c.params["values"]}
+    for ctx in plan.touching(col, ValidateAllowedValuesStep):
+        got = {_norm(v) for v in ctx.step.params.values}
+        if got == want:
+            return _item(
+                c, "satisfied", f"{col} is limited to the requested values.", [ctx.step.id]
+            )
+        if got < want:
+            return _item(
+                c,
+                "partially_satisfied",
+                f"{col} allows fewer values than requested.",
+                [ctx.step.id],
+                "stricter_than_requested",
+            )
+        return _item(
+            c,
+            "violated",
+            f"{col} allows values that were not requested: {', '.join(sorted(got - want))[:200]}.",
+            [ctx.step.id],
+            "looser_than_requested",
+        )
+    for ctx in plan.touching(col, FilterRowsStep):
+        for x in ctx.step.params.conditions:
+            if (
+                x.operator == "in"
+                and isinstance(x.value, list)
+                and {_norm(v) for v in x.value} == want
+            ):
+                return _item(
+                    c,
+                    "partially_satisfied",
+                    f"{col} values are filtered (silently removed) rather than validated.",
+                    [ctx.step.id],
+                    "filter_instead_of_validation",
+                )
+    return _item(
+        c,
+        "violated",
+        f"Nothing restricts {col} to the requested values.",
+        [],
+        "missing_transformation",
+        f"Validate that {col} is one of the requested values.",
+    )
+
+
+def _filter(c: Constraint, plan: Plan) -> CoverageItem:
+    op, value = c.params["operator"], c.params["value"]
+    conditions = [
+        (ctx, x)
+        for ctx in plan.analysis.steps
+        if isinstance(ctx.step, FilterRowsStep)
+        for x in ctx.step.params.conditions
+    ]
+    if not c.columns:  # value set with no column: any condition with exactly these values
+        want = {_norm(v) for v in (value if isinstance(value, list) else [value])}
+        for ctx, x in conditions:
+            got = {_norm(v) for v in (x.value if isinstance(x.value, list) else [x.value])}
+            if x.operator in {"in", "eq"} and got == want:
+                return _item(
+                    c,
+                    "satisfied",
+                    f"Rows are limited to {sorted(want)} via {x.column} "
+                    "(column inferred from the plan).",
+                    [ctx.step.id],
+                )
+        return _item(
+            c,
+            "violated",
+            f"No filter keeps only {sorted(want)}.",
+            [],
+            "missing_filter",
+            "Add a filter for the requested values.",
+        )
+    col = c.columns[0]
+    mine = [(ctx, x) for ctx, x in conditions if x.column == plan.alias(col, ctx.index)]
+    if any(ctx.step.params.combine == "or" for ctx, _ in mine):
+        return _item(
+            c,
+            "ambiguous",
+            f"The filter on {col} is combined with OR; the requested condition is not guaranteed.",
+            [ctx.step.id for ctx, _ in mine],
+            "or_combination",
+        )
+    want_v = sorted(_norm(v) for v in value) if isinstance(value, list) else _norm(value)
+    for ctx, x in mine:
+        got_v = sorted(_norm(v) for v in x.value) if isinstance(x.value, list) else _norm(x.value)
+        if got_v != want_v:
+            continue
+        if x.operator == op:
+            note = ""
+            col_type = ctx.before.get(x.column)
+            if (
+                isinstance(value, str)
+                and len(str(value)) == 10
+                and col_type
+                and col_type.type == "string"
+            ):
+                note = " (compared as text; ISO dates order correctly as text)"
+            return _item(c, "satisfied", f"{col} {op} {value}{note}.", [ctx.step.id])
+        return _item(
+            c,
+            "violated",
+            f"{col} uses '{x.operator}' where '{op}' was requested"
+            + (f" ({c.ambiguity})" if c.ambiguity else "")
+            + ".",
+            [ctx.step.id],
+            "incorrect_operator",
+            f"Filter {col} {op} {value}.",
+        )
+    if mine:
+        return _item(
+            c,
+            "violated",
+            f"The filter on {col} uses other values than requested ({op} {value}).",
+            [ctx.step.id for ctx, _ in mine],
+            "incorrect_filter_value",
+            f"Filter {col} {op} {value}.",
+        )
+    code = "missing_filter_boundary" if conditions else "missing_filter"
+    return _item(
+        c,
+        "violated",
+        f"No filter on {col} ({op} {value}).",
+        [],
+        code,
+        f"Add a filter: {col} {op} {value}.",
+    )
+
+
+def _unique(c: Constraint, plan: Plan) -> CoverageItem:
+    for ctx in plan.analysis.steps:
+        cols = {plan.alias(x, ctx.index) for x in c.columns}
+        if isinstance(ctx.step, ValidateUniqueStep) and set(ctx.step.params.columns) <= cols:
+            return _item(
+                c, "satisfied", f"{', '.join(c.columns)} is validated as unique.", [ctx.step.id]
+            )
+        if (
+            isinstance(ctx.step, RemoveDuplicatesStep)
+            and ctx.step.params.subset
+            and set(ctx.step.params.subset) <= cols
+        ):
+            return _item(
+                c,
+                "satisfied",
+                f"Duplicates of {', '.join(c.columns)} are removed (deduplication, not rejection).",
+                [ctx.step.id],
+            )
+    return _item(
+        c,
+        "violated",
+        f"Nothing makes {', '.join(c.columns)} unique.",
+        [],
+        "missing_transformation",
+        f"Validate that {', '.join(c.columns)} is unique.",
+    )
+
+
+def _dedupe(c: Constraint, plan: Plan) -> CoverageItem:
+    for ctx in [x for x in plan.analysis.steps if isinstance(x.step, RemoveDuplicatesStep)]:
+        subset = ctx.step.params.subset
+        if c.params.get("exact"):
+            if subset is None or set(subset) == set(ctx.before):
+                return _item(c, "satisfied", "Exact duplicate rows are removed.", [ctx.step.id])
+        elif subset and set(subset) == {plan.alias(x, ctx.index) for x in c.columns}:
+            return _item(
+                c, "satisfied", f"Duplicates by {', '.join(c.columns)} are removed.", [ctx.step.id]
+            )
+    return _item(
+        c,
+        "violated",
+        "No step removes the requested duplicates.",
+        [],
+        "missing_transformation",
+        "Remove duplicate rows" + (f" by {', '.join(c.columns)}." if c.columns else "."),
+    )
+
+
+def _trim(c: Constraint, plan: Plan) -> CoverageItem:
+    missing = [x for x in c.columns if not plan.touching(x, TrimWhitespaceStep)]
+    if not missing:
+        return _item(
+            c,
+            "satisfied",
+            f"{', '.join(c.columns)} trimmed.",
+            [s.step.id for x in c.columns for s in plan.touching(x, TrimWhitespaceStep)],
+        )
+    return _item(
+        c,
+        "violated",
+        f"{', '.join(missing)} not trimmed.",
+        [],
+        "missing_transformation",
+        f"Trim whitespace in {', '.join(missing)}.",
+    )
+
+
+def _fill(c: Constraint, plan: Plan) -> CoverageItem:
+    col = c.columns[0]
+    for ctx in plan.touching(col, HandleMissingStep):
+        sp = ctx.step.params
+        if sp.strategy == c.params["strategy"] and (
+            sp.strategy != "fill_constant" or _norm(sp.value) == _norm(c.params.get("value"))
+        ):
+            return _item(
+                c, "satisfied", f"Missing {col} values are filled ({sp.strategy}).", [ctx.step.id]
+            )
+        return _item(
+            c,
+            "violated",
+            f"Missing {col} values use {sp.strategy}"
+            + (f" {sp.value}" if sp.value is not None else "")
+            + " instead of the requested fill.",
+            [ctx.step.id],
+            "incorrect_parameter",
+        )
+    return _item(
+        c,
+        "violated",
+        f"Missing {col} values are not filled.",
+        [],
+        "missing_transformation",
+        f"Fill missing {col} values as requested.",
+    )
+
+
+def _rename(c: Constraint, plan: Plan) -> CoverageItem:
+    col, to = c.columns[0], c.params["to"]
+    for ctx in plan.touching(col, RenameColumnsStep):
+        got = ctx.step.params.mapping[plan.alias(col, ctx.index)]
+        if got == to:
+            return _item(c, "satisfied", f"{col} is renamed to {to}.", [ctx.step.id])
+        return _item(
+            c,
+            "violated",
+            f"{col} is renamed to {got}, not {to}.",
+            [ctx.step.id],
+            "incorrect_parameter",
+        )
+    return _item(
+        c,
+        "violated",
+        f"{col} is not renamed to {to}.",
+        [],
+        "missing_transformation",
+        f"Rename {col} to {to}.",
+    )
+
+
+def _drop(c: Constraint, plan: Plan) -> CoverageItem:
+    col = c.columns[0]
+    if plan.alias(col) not in plan.output:
+        return _item(c, "satisfied", f"{col} is not in the output.", ["output"])
+    mentioned = any(col.lower() in a.lower() for a in plan.spec.assumptions)
+    return _item(
+        c,
+        "violated",
+        f"{col} is still in the output"
+        + (" although an assumption says it is removed" if mentioned else "")
+        + ".",
+        ["output"],
+        "missing_transformation",
+        f"Remove the column {col}.",
+    )
+
+
+def _keep(c: Constraint, plan: Plan) -> CoverageItem:
+    col = c.columns[0]
+    if plan.alias(col) in plan.output:
+        return _item(c, "satisfied", f"{col} is kept in the output.", ["output"])
+    return _item(
+        c,
+        "violated",
+        f"{col} was requested but is missing from the output.",
+        ["output"],
+        "unexpected_output_schema",
+        f"Keep the column {col}.",
+    )
+
+
+def _prohibited(c: Constraint, plan: Plan) -> CoverageItem:
+    col = c.columns[0]
+    if plan.alias(col) in plan.output:
+        return _item(
+            c,
+            "violated",
+            f"{col} must not be in the output but is.",
+            ["output"],
+            "prohibited_column_present",
+            f"Remove the column {col}.",
+        )
+    return _item(c, "satisfied", f"{col} is not in the output.", ["output"])
+
+
+def _output(c: Constraint, plan: Plan) -> CoverageItem:
+    want = {plan.alias(x) for x in c.columns}
+    if plan.output == want:
+        return _item(c, "satisfied", "The output has exactly the requested columns.", ["output"])
+    extra, missing = sorted(plan.output - want), sorted(want - plan.output)
+    return _item(
+        c,
+        "violated",
+        "Output columns differ: "
+        + (f"unexpected {', '.join(extra)}" if extra else "")
+        + ("; " if extra and missing else "")
+        + (f"missing {', '.join(missing)}" if missing else "")
+        + ".",
+        ["output"],
+        "unexpected_output_schema",
+        f"Keep only {', '.join(c.columns)}.",
+    )
+
+
+def _failure(c: Constraint, plan: Plan) -> CoverageItem:
+    mode, pct = c.params["mode"], c.params.get("percent")
+    wanted = QualityPolicy(failure_policy=mode, rejection_threshold_percent=pct)
+    got = plan.spec.quality
+    if quality_policy.at_least_as_strict(got, wanted):
+        return _item(
+            c,
+            "satisfied",
+            f"Failure policy {quality_policy.describe(got)} meets "
+            f"{quality_policy.describe(wanted)}.",
+            ["quality"],
+        )
+    return _item(
+        c,
+        "violated",
+        f"Failure policy {quality_policy.describe(got)} is more permissive "
+        f"than {quality_policy.describe(wanted)}.",
+        ["quality"],
+        "incorrect_failure_policy",
+        None,
+    )
+
+
+def _decision_op(c: Constraint, plan: Plan) -> CoverageItem:
+    op, col = c.params["op"], c.columns[0] if c.columns else ""
+    present = [
+        ctx.step.id
+        for ctx in plan.analysis.steps
+        if ctx.step.op == op and (not col or plan.alias(col, ctx.index) in _step_columns(ctx.step))
+    ]
+    if c.kind == "rejected_operation":
+        if present:
+            return _item(
+                c,
+                "violated",
+                f"You rejected '{op}' on {col}, but the plan contains it.",
+                present,
+                "rejected_decision_applied",
+                f"Remove the {op} step on {col}.",
+            )
+        return _item(c, "satisfied", f"The rejected '{op}' on {col} is absent.")
+    if present:
+        return _item(c, "satisfied", f"The accepted '{op}' is in the plan.", present)
+    return _item(c, "violated", f"The accepted '{op}' is missing.", [], "decision_not_represented")
+
+
+_HANDLERS = {
+    "cast": _cast,
+    "not_null": _not_null,
+    "range": _range,
+    "allowed_values": _allowed,
+    "filter": _filter,
+    "unique": _unique,
+    "dedupe": _dedupe,
+    "trim": _trim,
+    "fill_missing": _fill,
+    "rename": _rename,
+    "drop_column": _drop,
+    "keep_column": _keep,
+    "prohibited_column": _prohibited,
+    "output_columns": _output,
+    "failure_policy": _failure,
+    "rejected_operation": _decision_op,
+    "accepted_operation": _decision_op,
+}

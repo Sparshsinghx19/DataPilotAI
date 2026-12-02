@@ -38,6 +38,7 @@ from app.pipelines.planner import PipelinePlanner, PlannerConfig, PlannerInput
 from app.pipelines.sources import PolicyNoteInput
 from app.pipelines.spec import PipelineSpec
 from app.pipelines.validation import DatasetSnapshot, mandatory_constraints
+from app.validation import engine as validation_engine
 
 Columns = list[tuple[str, str, bool]]
 
@@ -598,7 +599,54 @@ async def run_case(case: Case, llm: Any, cfg: PlannerConfig) -> dict[str, Any]:
         record["compiles"] = {
             t: [i.code for i in analyze(result.spec, t).errors][:3] or "ok" for t in TARGETS
         }
+        # M5: the deterministic validator's verdict on the model's plan (no inference).
+        report = validation_engine.finish(
+            validation_engine.prepare(
+                validation_engine.ValidationInput(
+                    spec=result.spec,
+                    spec_hash_ok=True,
+                    version=2 if case.previous else 1,
+                    version_status="valid",
+                    requires_review=result.requires_review,
+                    requirement=case.requirement,
+                    instructions=[case.instruction] if case.instruction else [],
+                    clarification=[
+                        a.split(":", 1)[1].strip()
+                        for a in result.spec.assumptions
+                        if a.startswith(("Your choice:", "Your instruction:"))
+                    ],
+                    planning=result.trace,
+                    policy_notes=[{"title": t, "text": x} for t, x in case.notes],
+                    dataset_snapshot={"kind": "dataset", "row_count": 1000, "columns": []},
+                    baseline_spec=case.previous,
+                    snapshot=snapshot,
+                )
+            ),
+            None,
+        )
+        record["m5_outcome"] = report["outcome"]
+        record["m5_blocking"] = sorted(
+            {i["code"] for i in report["issues"] if i["severity"] == "blocking"}
+        )[:6]
     return record
+
+
+def _m5(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Validator verdict vs the hand-written semantic check of each valid model plan.
+    false_approval: the plan is wrong but M5 says ready; false_rejection: right but failed."""
+    judged = [r for r in records if "m5_outcome" in r and r["semantic_ok"] is not None]
+    return {
+        "judged": len(judged),
+        "false_approvals": [
+            r["case"]
+            for r in judged
+            if not r["semantic_ok"] and r["m5_outcome"] == "ready_for_approval"
+        ],
+        "false_rejections": [
+            r["case"] for r in judged if r["semantic_ok"] and r["m5_outcome"] == "validation_failed"
+        ],
+        "outcomes": {r["case"]: r["m5_outcome"] for r in records if "m5_outcome" in r},
+    }
 
 
 def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -625,6 +673,7 @@ def summarise(records: list[dict[str, Any]]) -> dict[str, Any]:
         "median_latency_s": sorted(r["latency_s"] for r in records)[len(records) // 2],
         "total_latency_s": round(sum(r["latency_s"] for r in records), 1),
         "truncations": sum(r["truncated"] for r in records),
+        "m5": _m5(records),
         "compilable": {
             t: ratio([r["compiles"][t] == "ok" for r in records if "compiles" in r])
             for t in TARGETS

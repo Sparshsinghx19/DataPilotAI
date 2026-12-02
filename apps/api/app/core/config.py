@@ -207,6 +207,13 @@ class Settings(BaseSettings):
     intelligence_time_budget_seconds: float = Field(default=10.0, gt=0, le=120)
     intelligence_max_concurrent: int = Field(default=2, ge=1, le=16)
 
+    # --- Validation and readiness (Milestone 5) ---------------------------------------
+    validation_max_concurrent: int = Field(default=2, ge=1, le=8)
+    # An isolated, disposable PostgreSQL database for synthetic SQL verification (each run uses
+    # a throwaway schema). Never the system-of-record or a customer database. Unset: SQL
+    # semantics are reported as not executed.
+    validation_sql_url: SecretStr | None = None
+
     # --- Backends (production requires the P1 implementations) -------------
     vector_backend: Literal["chroma"] = "chroma"
     storage_backend: Literal["local", "s3"] = "local"

@@ -12,6 +12,7 @@ from app.models.knowledge import (
 )
 from app.models.pipeline import Pipeline, PipelineVersion
 from app.models.usage import LLMUsageEvent
+from app.models.validation import PipelineValidationReport
 
 __all__ = [
     "AuthSession",
@@ -25,6 +26,7 @@ __all__ = [
     "LLMUsageEvent",
     "Pipeline",
     "PipelineArtifact",
+    "PipelineValidationReport",
     "PipelineVersion",
     "User",
     "Workspace",

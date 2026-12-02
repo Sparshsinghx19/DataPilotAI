@@ -32,7 +32,8 @@ from app.schemas.pipeline import (
     ReviseRequest,
     VersionListResponse,
 )
-from app.services import artifacts
+from app.schemas.validation import ValidationHistoryResponse, ValidationReportResponse
+from app.services import artifacts, validation
 from app.services import pipelines as service
 
 router = APIRouter(prefix="/pipelines", tags=["pipelines"])
@@ -289,3 +290,60 @@ async def version_endpoint(
     version: Annotated[int, Path(ge=1, le=1_000_000)],
 ) -> PipelineVersionResponse:
     return await service.get_version(session, ctx, pipeline_id, version)
+
+
+# ------------------------------------------------------------------ validation (Milestone 5)
+
+
+@router.post(
+    "/{pipeline_id}/versions/{version}/validation",
+    response_model=ValidationReportResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Validate a plan version and assess execution readiness (no model call)",
+    dependencies=[rate_limit("upload")],
+    responses=_ERRORS,
+)
+async def validate_endpoint(
+    session: DbSessionDep,
+    settings: SettingsDep,
+    ctx: WritableWorkspaceDep,
+    pipeline_id: UUID,
+    version: Annotated[int, Path(ge=1, le=1_000_000)],
+    response: Response,
+    refresh: bool = False,
+) -> ValidationReportResponse:
+    body, created = await validation.validate_version(
+        session, settings, ctx, pipeline_id, version, refresh=refresh
+    )
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return ValidationReportResponse.model_validate(body)
+
+
+@router.get(
+    "/{pipeline_id}/versions/{version}/validation",
+    response_model=ValidationReportResponse,
+    summary="Latest validation report of a version (with staleness)",
+    responses=_ERRORS,
+)
+async def validation_endpoint(
+    session: DbSessionDep,
+    ctx: WorkspaceDep,
+    pipeline_id: UUID,
+    version: Annotated[int, Path(ge=1, le=1_000_000)],
+) -> ValidationReportResponse:
+    body = await validation.latest_report(session, ctx, pipeline_id, version)
+    return ValidationReportResponse.model_validate(body)
+
+
+@router.get(
+    "/{pipeline_id}/validations",
+    response_model=ValidationHistoryResponse,
+    summary="Validation history of a pipeline",
+    responses=_ERRORS,
+)
+async def validation_history_endpoint(
+    session: DbSessionDep, ctx: WorkspaceDep, pipeline_id: UUID
+) -> ValidationHistoryResponse:
+    items = await validation.history(session, ctx, pipeline_id)
+    return ValidationHistoryResponse.model_validate({"items": items})
