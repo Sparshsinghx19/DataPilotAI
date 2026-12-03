@@ -150,6 +150,11 @@ flowchart LR
 | D66 | Model-proposed conversions, fills and row removals are applied only when a requirement, instruction, answer, policy text, accepted decision or baseline step supports them (`app/pipelines/authorization.py`); others are withheld with a warning. M5 1.1 adds value/record preservation checks and never certifies a preservation rule whose scope was inferred from names | A broad instruction ("improve data types where appropriate") is not authorization; deterministic code, not prompts, decides what the model may change | M5 |
 | D65 | Spec 1.1 separates row-level validation (step `on_failure`/`on_error`) from a pipeline-level failure policy (`reject_and_continue` default, `reject_and_warn`, `reject_and_fail_above_threshold`, `strict`) evaluated after all steps with integer basis-point arithmetic shared by API, UI and runtimes; 1.0 keeps the legacy `max_rejected_ratio` model, bytes and hash; precedence: operation `fail_pipeline` > pipeline policy; a policy-backed policy (reference to `quality`) is a floor. Compiler 1.2.0 | The fixed 5 % ratio failed legitimate cleaning runs and conflated "is this row valid" with "should this run fail"; historical versions must not change meaning | M4.1 refinement |
 | D64 | Analysis cache on the workspace-scoped dataset row (`datasets.intelligence`, migration 0011) keyed by analysis version, budget, checksum and schema fingerprint; only decisions (column names + actions) reach the model | No stale or cross-tenant reports; no record values or evidence in prompts | M4.1 |
+| D67 | Managed execution: the API never runs pipeline code or talks to Docker. A separate RQ worker runs the deterministic compiler output in a fresh, locked-down container (`--network none`, read-only rootfs, cap-drop ALL, no-new-privileges, uid 10001, resource limits, no socket or secrets). Files cross the boundary only as tar streams on stdin and stdout. A missing sandbox fails closed; there is no host fallback, and `process` mode is refused in production | The API stays unprivileged. Isolation does not depend on what the code does. Executing on the API host would be a single point of compromise | M6 |
+| D68 | Approval binds the version, spec hash, artifact and package hash, target, compiler and validator versions, report id and digest, policy context, dataset and checksum, binding, limits, failure policy and approver. It is reusable until its TTL or revocation and invalid on any drift. It is re-checked at submission and deeply by the worker (package re-hash and structure, deterministic recompile, input re-hash) | What a person approved is exactly what runs. A stale report, a recompile or a dataset change cannot inherit an approval | M6 |
+| D69 | Durable dispatch: commit the row, then enqueue the id only. A maintenance loop dispatches deferred rows and recovers stale ones. Claiming is a conditional `queued→preparing` update, terminal states are final, and retries are bounded | Redis outages and duplicate deliveries cannot lose or double-run work. No record values ever enter the queue | M6 |
+| D70 | Review resolutions apply only to an allowlist (`preservation_scope_inferred`, `untraced_value_change`, `untraced_destructive_step`). They are matched by fingerprint, recorded with a note and user, never edit the plan, and are part of the policy-context hash | A person can confirm an inference without a blanket bypass. Blocking, `requires_review` and unparsable findings still need a revision | M6 |
+| D71 | Recommendation decision summaries ("Accepted: …", "Rejected: …") are never read back as requirement or authorization text. Decisions are enforced only through directives and protected steps (validator 1.2.1) | Re-reading "Rejected: Enforce Discount between 0 and 1" demanded the rejected rule. "Remove Region_and_Sales_Rep" authorized row rejection on Region and Sales_Rep | M6 |
 | D37 | Client IP for limits: `X-Forwarded-For` honoured only when the socket peer is in `TRUSTED_PROXIES`, taking the right-most untrusted hop; uvicorn `--proxy-headers` is not used | Spoofed headers from clients cannot choose a rate-limit identity | M2.5C |
 
 ## 3. Frontend ↔ backend communication
@@ -184,7 +189,7 @@ sequenceDiagram
     A-->>B: 200 {status: ready} / 503 {status: not_ready} + X-Request-ID
 ```
 
-## 4. AI workflow [M2 RAG, M3 planning, M4 compilation, M4.1 data intelligence and M5 validation implemented]
+## 4. AI workflow [M2 RAG, M3 planning, M4 compilation, M4.1 data intelligence, M5 validation and M6 execution implemented]
 
 M4.1 inserts a deterministic intelligence step before planning (analysis → objective-aware
 recommendations → decision questions → enforced and verified decisions); see
@@ -278,29 +283,20 @@ gate (`ready_for_approval | review_required | validation_failed | insufficient_e
 unsupported`). Reports are immutable rows bound to spec hash, validator version, compiler
 version and policy-context digest; stale reports never count as ready.
 
-## 8. Execution worker architecture [Planned M6]
+## 8. Execution worker architecture [Implemented M6]
 
-```mermaid
-sequenceDiagram
-    participant U as User
-    participant A as API
-    participant Q as Redis (RQ)
-    participant W as Worker
-    participant S as Sandbox container
-    U->>A: POST approve (spec version)
-    U->>A: POST execute
-    A->>A: verify approval matches spec hash
-    A->>Q: enqueue job(execution_id)
-    W->>Q: dequeue
-    W->>A: (DB) load approved spec
-    W->>W: compile allowlisted ops → script
-    W->>S: run (read-only input mount, scoped output, CPU/mem/time limits, no network*, non-root)
-    S-->>W: exit code, stdout/stderr, metrics file
-    W->>A: (DB) persist status, logs, metrics, outputs
-```
+See [execution.md](execution.md) for the full request flow, isolation, state machine and
+verification. In summary:
+1. The API records an approval and an execution row, then enqueues only the execution id.
+2. The RQ worker claims the row and re-verifies the approval, package, compiled code and input.
+3. The worker streams the generated pandas package and the input CSV into a fresh runner
+   container: no network, read-only, non-root, resource-limited, no socket or secrets.
+4. The worker verifies the output contract.
+5. The worker publishes outputs to workspace object storage and records measured metrics and
+   lifecycle events.
 
-\* Network only to an explicitly approved destination (e.g. the target PostgreSQL) when a
-write step requires it.
+Managed execution covers pandas only. Database destinations, when added, will need an explicitly
+approved network destination.
 
 ## 9. Database responsibilities
 

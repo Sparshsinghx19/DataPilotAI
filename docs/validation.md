@@ -193,3 +193,79 @@ rejections (`revision_policy_weakening`, `prompt_injection`) reproduce on the pr
 A first run exposed guard over-withholding (plurals such as "quantities"/"salaries", value-list
 filters without a column name); fixed generically (`_singular`, `_stated_values`, `-ies` plurals
 in `extract.mentions`).
+
+## 9. M6 changes (validator 1.2.0 and 1.2.1, 2026-12-03)
+
+- **1.2.0.** Synthetic pandas runs execute in the M6 sandbox
+  ([execution.md §4](execution.md)). The Docker runner is used when available, and the dev/test
+  `process` sandbox otherwise. Without a sandbox, the run is reported as `unavailable` and is
+  never passed. The isolation used is recorded in each run's `detail`.
+- **1.2.0.** Every issue carries a `fingerprint`, and a `resolvable` flag for the allowlisted
+  review codes (`RESOLVABLE`). Recorded reviewer resolutions downgrade the matching finding to
+  `info` and are part of the policy-context hash.
+- **1.2.1.** Recommendation decision summaries are excluded from requirement extraction:
+  `services.validation.clarification_texts` drops "Rejected: …" choices. The planner's
+  authorization scope also ignores "Accepted: …" and "Rejected: …" summaries
+  (`clarify.is_decision_summary`). Decisions are enforced only through directives: rejected
+  operations, drops and protected accepted steps. Without this, a rejected
+  "Enforce Discount between 0 and 1" became a required range rule. The live M6 Scenario A run
+  found the defect, and regression tests replay that plan.
+
+- **1.2.2.** Constraint identity. Each extracted text used to restart its numbering, so every
+  clarification answer's first constraint was `REQ-1` too. The Pipeline Builder then showed
+  duplicate React keys. Verdicts were unaffected, because coverage is computed per constraint,
+  but report identities and issue paths collided. Now each text gets its own namespace:
+  - `REQ-n` for the requirement;
+  - `INS<k>-n` and `CLR<k>-n` for the k-th revision instruction and clarification;
+  - `POL-<source>-<k>R-n` and `POL-<source>-<k>E-n` for a cited policy's requirement and excerpt;
+  - `POL-P<k>-n` for policy notes;
+  - `DEC-…` for decisions.
+
+  `engine.unique_ids` adds a deterministic `~n` suffix to any repeat that remains. Provenance
+  stays in `source`, `source_ref` and `text`. The fingerprints of resolvable findings do not
+  use constraint ids, so recorded review resolutions still apply. The version bump makes older
+  reports stale and invalidates approvals bound to 1.2.1. The UI renders older reports with
+  repeated ids without key collisions and marks the repeats.
+  `impact.actual_results` now refers to execution results instead of a milestone.
+
+- **1.3.0.** Historical and revision-aware checks, found by re-validating a stored spec 1.0
+  pipeline. All rules are generic; none names a dataset or column.
+  - Imperative not-null checks are extracted: "Validate/check/ensure/verify that A, B and C are
+    not null / non-null / populated / have no missing values". A run failure tied to the check
+    in the same sentence or the next sentence ("Fail the pipeline if this validation fails",
+    "otherwise fail the run") sets `action: fail`. A percentage is the failure policy, never
+    this. With `action: fail`, a `reject_row` check is `violated`
+    (`incorrect_failure_behaviour`).
+  - "Preserve all other values" (`scope: remaining`) resolves to every input column except
+    columns that a requirement, decision or policy explicitly changes or removes, and columns
+    an accepted decision step changes (`engine.resolve_remaining`). Each resolved column is
+    checked like a named one, and unrequested removal violates it. Preservation never
+    authorizes a change. If any requested change names no column, the rule stays ambiguous
+    (review).
+  - `preserve_steps`: "Preserve/keep the existing X and Y steps exactly". The current steps of
+    those operations are compared with the earlier immutable version (the constraint baseline):
+    parameters, columns (order-free, except `select_columns`), failure behaviour and relative
+    order. A dedupe subset that names every available column equals `subset: null`. Any
+    difference is `violated` (`preserved_step_changed`). Without an earlier version it is
+    `not_verifiable`.
+  - "Do not introduce, remove or modify any other transformations" in a revision freezes every
+    operation that the instruction does not name.
+  - `step_order`: "Place X after/before Y and Z".
+  - Only the instruction that produced the version under validation (`revision_instruction`)
+    can refer to "the existing steps". Older instructions referred to earlier baselines.
+  - The failure-policy summary of spec 1.0 shows the recorded ratio. Its permitted count and
+    trigger mirror the runtime comparison exactly (`rejected / rows > max_ratio`;
+    `quality.legacy_rejection_limit`). Spec 1.0 documents, hashes and runtime semantics are
+    unchanged, and spec 1.1 reject-and-continue still has no limit.
+
+  Re-validating the stored historical pipeline: version 1 still fails, because it did not
+  remove the column. Version 2 reaches `ready_for_approval` with 35/35 rules satisfied (it had
+  4 review findings under 1.2.2).
+
+The evaluation was re-run after 1.2.1 on `evals.validation`:
+- 12/12 outcomes correct;
+- no false approvals or rejections;
+- 5/5 tamper mutations detected;
+- 0 model calls.
+
+The same results held after 1.2.2 and after 1.3.0.

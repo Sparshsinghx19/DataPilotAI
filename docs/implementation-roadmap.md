@@ -12,7 +12,7 @@ change that moves a milestone.
 | M3 Autonomous pipeline planning | **Done** — planner, spec, validation, versions, UI; amended with schema-only sources, policy notes and context disclosure (privacy-first planning); release-readiness gate passed (revision integrity, privacy, exact disclosure, M4 hand-off, real-browser walkthrough); M3.1 clarification-first planning and inference reliability (16/16 eval with qwen3.5:4b) | M1, M2, **M2.5** |
 | M4 Code generation | **Done** — deterministic compiler 1.1.0 (pandas and PostgreSQL execution-tested, PySpark compile-only, YAML round-trip), artifacts/packages API with review restrictions, code workspace UI | M3 |
 | M5 Pipeline validation | **Done** — deterministic validation, policy compliance, synthetic tests, readiness gate; refinement (validator 1.1.0): value/record preservation, authorization of model steps, recommendations for mixed requirements (`docs/validation.md` §8) | M3, M4 |
-| M6 Pipeline execution | Not started | M5 |
+| M6 Pipeline execution | **Done** (v0.6.0): approvals, runtime binding, RQ worker, Docker sandbox, Execution Workspace; validator 1.3.0, compiler 1.2.1; manual browser walkthrough passed for spec 1.1 and spec 1.0 pipelines | M5 |
 | M7 Monitoring and observability | Not started | M6 |
 | M8 Integration and deployment | Not started | M1–M7 |
 | M9 Self-hosted enterprise deployment | Not started | M8 |
@@ -495,12 +495,87 @@ report whose bindings match the artifact being executed, and must run in the san
 
 ## M6 — Pipeline execution
 
-Scope: approvals bound to spec hash, RQ queue + worker process, Docker sandbox (limits,
-read-only inputs, no network except approved destination, non-root), logs and metrics
-capture, output persistence, execution history UI.
+### M6 status (2026-12-03) — done, released as v0.6.0
 
-Acceptance: execution impossible without matching approval; sandbox escape/limit tests;
-failure paths recorded faithfully.
+Delivered ([execution.md](execution.md)):
+- **Approvals.** Approvals are bound to the following, and revocable with a TTL:
+  - the version, spec hash and artifact, plus the package sha256;
+  - the target, and the compiler and validator versions;
+  - the report id and digest, and the policy context;
+  - the dataset and its checksum, the limits and the failure policy;
+  - the approver.
+- **Re-checks.** Approvals are re-checked at submission. The worker re-checks again before the
+  run: package hash and zip structure, deterministic recompile, input re-hash.
+- **Review resolutions.** An allowlisted set of review findings can be resolved with a recorded
+  note.
+- **Runtime binding.** Covers registered and schema-only plans, with no guessed mappings.
+- **Docker runner.** `infra/runner/Dockerfile`, `app/execution/sandbox.py` and
+  `sandbox_runner.py`, with:
+  - no network, a read-only root filesystem, cap-drop ALL and no-new-privileges;
+  - uid 10001, and pids, memory, CPU, tmpfs, timeout and output limits;
+  - no Docker socket and no secrets.
+- **Synthetic validation.** M5 synthetic pandas runs moved into the sandbox (validator 1.2.0).
+- **Dispatch.** RQ worker (`app/execution/worker.py`, Windows `SimpleWorker`) with:
+  - durable dispatch, idempotent claiming, heartbeats and stale recovery;
+  - bounded retries, cancellation, orphaned-container cleanup and output retention.
+- **Failure policies and outputs.** All four failure policies plus legacy 1.0, measured metrics,
+  output contract checks, outputs in object storage, and save as dataset with provenance.
+- **Storage.** Migration `0013`: `pipeline_review_resolutions`, `pipeline_approvals`,
+  `pipeline_executions`, and `datasets.source_execution_id`.
+- **API.** REST endpoints with pagination, `Idempotency-Key`, roles, CSRF, the `execute` rate
+  bucket, concurrency and queue quotas, and storage quota.
+- **UI.** Execution Workspace in the Pipeline Builder (stages, binding, approval, run, polling,
+  results, rejected records, logs, downloads, history), plus dataset provenance.
+- **Validator 1.2.1.** Recommendation decision summaries no longer authorize steps or become
+  requirements (a defect found by the live Scenario A run).
+
+Verified live: scenarios A–E in [execution.md §10](execution.md). Sales_data produced
+1,000 × 13 with zero model calls during execution.
+
+Refinements after manual verification:
+- **Validator 1.2.2.** Constraint ids are unique per report.
+- **Validator 1.3.0.** Historical spec 1.0 and revision-aware checks:
+  - imperative not-null checks, including a required pipeline failure;
+  - "preserve all other values" resolved from the schema;
+  - `preserve_steps` and `step_order` checked against the earlier version;
+  - legacy failure-policy counts that mirror the runtime.
+- **Execution Workspace.** The effective limits and the next required step are shown before
+  approval. Review findings are split into those a reviewer can confirm and those that need a
+  revision.
+- **CORS.** `Idempotency-Key` is allowed and `Content-Disposition` is exposed. The preflight
+  for running a pipeline had failed in the browser.
+
+Confirmed by the user (manual browser verification, 2026-12-03):
+- A spec 1.1 pipeline and a historical spec 1.0 pipeline were each validated, approved and
+  executed.
+- Each produced 1,000 rows × 13 columns with 0 rejected records in about 1.3 s.
+- The CORS preflight succeeds.
+- The output preview and saving the output as a managed dataset work.
+- The historical failure policy (5%, 50 permitted, failure at 51) is preserved.
+
+Automated:
+- 1,043 backend tests passed, 56 skipped.
+- 75/75 frontend tests passed.
+- `evals.validation` showed 0 false approvals.
+- Live execution scenarios A–E passed.
+- 31/31 Docker isolation tests passed. They ran before the later refinements, which did not
+  change the sandbox or runner code.
+
+Not verified:
+- The Docker isolation suite was not re-run after the refinements, because that code did not
+  change.
+- Spec 1.0 runs that actually exceed the 5% threshold were not run in the browser. This is
+  covered by runtime unit tests.
+- PySpark has no runtime. There is no multi-node or production-like deployment test.
+
+Remaining production limitations:
+- Managed execution covers pandas and CSV only. SQL and PySpark run externally.
+- Docker is not a hard boundary between hostile tenants: use dedicated hosts or gVisor/Kata.
+- The worker host is privileged, because it has Docker access.
+- Requirement extraction is deterministic but pattern-based. Unrecognized wording falls back
+  to review (`not_parsed`).
+- There is no scheduling or monitoring yet (M7).
+- The P1 launch items in `saas-architecture.md` remain open.
 
 ## M7 — Monitoring and observability
 

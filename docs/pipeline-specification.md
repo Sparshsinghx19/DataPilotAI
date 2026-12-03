@@ -93,7 +93,7 @@ execution:
 | `type` | Fields | Notes |
 |--------|--------|-------|
 | `csv` | `dataset_id`, `options.delimiter` (`,` `;` `\t` `\|`), `options.header`, `options.encoding` (`utf-8`, `latin-1`) | Only registered datasets; the worker mounts the file read-only |
-| `schema_only` | `schema_name`, `origin` (`manual` \| `metadata_file`) | Planned from metadata only (§3.9): no dataset id, no location, no records. Validator emits the warning `schema_only_source`. Code generation, preview and execution must resolve input via `bound_dataset_id(spec)`, which raises `SourceBindingError` for this type, so a schema-only plan has to be bound to a registered dataset with a matching schema first (M4 compiles schema-only plans into packages that declare `binding_required`; the user binds matching data at run time on their own infrastructure. Binding inside DataPilot arrives with M6) |
+| `schema_only` | `schema_name`, `origin` (`manual` \| `metadata_file`) | Planned from metadata only (§3.9): no dataset id, no location, no records. Validator emits the warning `schema_only_source`. Code generation, preview and execution must resolve input via `bound_dataset_id(spec)`, which raises `SourceBindingError` for this type, so a schema-only plan has to be bound to a registered dataset with a matching schema first (M4 compiles schema-only plans into packages that declare `binding_required`; the user binds matching data at run time on their own infrastructure. Managed execution binds a compatible registered dataset at approval time, see `docs/execution.md`) |
 
 Future: `parquet`, `postgres_table` (approved connection, read-only).
 

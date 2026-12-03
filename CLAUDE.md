@@ -68,7 +68,20 @@ reports bound to spec/validator/compiler/policy-context hashes (stale → never 
 steps screened by `app/pipelines/authorization.py` (unrequested conversions/fills/row removals
 withheld), recommendations asked for mixed requirements; mandatory policy rules are never offered
 as optional recommendations.
-Next: M6 (only when asked); P1 items in
+**M6 implemented** (`docs/execution.md`): approvals bound to version/spec/package hash/target/
+compiler+validator versions/report digest/policy context/dataset checksum/limits/failure policy
+(`app/services/approvals.py`; TTL, revocable, re-checked at submit and deeply by the worker);
+allowlisted review resolutions (`RESOLVABLE`, fingerprints, part of the policy hash); RQ worker
+`app/execution/worker.py` (`uv run python -m app.execution.worker`; durable dispatch, conditional
+claims, stale recovery, bounded retries); Docker runner `datapilot-runner:1` (`infra/runner/`;
+no network, read-only, cap-drop, non-root, limits, no socket/secrets). Managed execution is
+**pandas only**; never fall back to the API host (`EXECUTION_SANDBOX=process` is dev/test only,
+refused in production). Execution makes no model call. Validator 1.3.0: imperative not-null + fail extraction, "all other values" resolved from schema,
+revision references checked against the earlier version (`preserve_steps`, `step_order`).
+Validator 1.2.2: constraint ids are unique per report (namespaced per
+extracted text). Validator 1.2.1: recommendation decision
+summaries ("Accepted:"/"Rejected:") are never requirement or authorization text.
+M6 released as v0.6.0. Next: M7 (only when asked); P1 items in
 `docs/saas-architecture.md` remain before launch. Check `docs/implementation-roadmap.md` before assuming
 anything exists.
 
@@ -95,7 +108,8 @@ anything exists.
 | Pipelines (M3) | LangGraph (planner graph only; no LangChain chains or provider SDKs) |
 | Compiler (M4) | stdlib + pandas runtime (bundled into packages), highlight.js (UI preview); PySpark is a generated-code target only, not an API dependency |
 | Intelligence (M4.1) | numpy/pandas (existing deps), no new dependency, no model call |
-| Planned | RQ + Docker sandbox (M6), Prometheus/Grafana (M7), PySpark (later), self-hosted packaging + SSO (M9) |
+| Execution (M6) | RQ 3.x worker, Docker CLI runner image `datapilot-runner:1` (no Docker SDK) |
+| Planned | Prometheus/Grafana (M7), PySpark (later), self-hosted packaging + SSO (M9) |
 
 Add a dependency only when the current milestone needs it. Prefer the standard library or
 an existing dependency.
@@ -117,7 +131,7 @@ apps/api/app/
   pipelines/         spec models, validation, clarification, LangGraph planner (M3)
   compiler/          deterministic compiler: analysis (capabilities), core (packaging), render (quoting), targets/, runtime/ (M4)
   intelligence/      data intelligence: analysis, metadata, recommend, decisions (M4.1); service in services/intelligence.py
-  # planned: execution/ (worker, sandbox runner)
+  execution/         sandbox (Docker/process runner), bundle verification, states, RQ queue, worker (M6)
 apps/api/tests/      pytest; `tests/knowledge/` holds `fakes.py` (fake embedder, vector store, LLM) and a harness `conftest.py`; unit tests override dependencies, `integration` marker for real services
 apps/web/src/
   app/               routes (one folder per module), layout.tsx wraps AppShell

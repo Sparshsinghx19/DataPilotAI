@@ -43,6 +43,12 @@ serves the files for inspection but refuses the package download (`409 review_re
 | `pyspark` | `pipeline_spark.py`, `datapilot_spark_runtime.py`, `requirements.txt` | Python ≥ 3.11, PySpark ≥ 3.5 | **Compile-only**: no Java/Spark in the verification environment. Parsed (AST), structure and literal-only calls checked; never executed by DataPilot |
 | `yaml` | `pipeline.yaml` | Declarative (M6 worker or a compatible orchestrator) | **Round-trip tested**: YAML loads back to the identical `PipelineSpec` |
 
+**Managed execution (M6):** only `pandas` packages run inside DataPilot, in the Docker runner
+(see [execution.md §7](execution.md) for the full capability matrix). SQL, PySpark and YAML
+packages are for external execution. The worker re-verifies the package sha256 and zip
+structure, and recompiles the spec to confirm the code is byte-identical, before any run. No
+compiler output changed in M6 (`COMPILER_VERSION` stays 1.2.1).
+
 Every package (zip, fixed timestamps and permissions, sorted entries) also holds `spec.json`
 (canonical JSON; its sha256 is the version's `spec_hash`), `manifest.json` (format
 `datapilot.artifact.v1`, compiler version, target, runtime, verification level, pipeline id,

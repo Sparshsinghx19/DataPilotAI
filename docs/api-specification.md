@@ -266,12 +266,46 @@ new findings `decision_enforced`, `rejected_recommendation_restored`,
 `rejected_recommendation_removed` (warnings), `decision_not_represented`,
 `decision_order_changed`, `rejected_decision_applied`, `nothing_accepted` (errors).
 
+## 5d. Execution [Implemented M6]
+
+See [execution.md](execution.md). All endpoints require a session and are workspace-scoped.
+Unknown ids and another workspace's resources return 404 `not_found`. Unsafe methods pass CSRF and the Origin check. Viewers
+may read but cannot approve, revoke, resolve, run, cancel or save. No endpoint calls a model.
+Responses carry record values only in the output and rejected previews and downloads.
+
+| Method and path | Request | Success | Errors |
+|---|---|---|---|
+| `GET /executions/capabilities` | — | `200` `{sandbox: {mode, isolation, available, reason, runner_image}, targets: {pandas, sql, pyspark, yaml: {compilation, synthetic_validation, runtime_verified, managed_execution, external_execution}}, limits}` | 401 |
+| `POST /pipelines/{id}/versions/{v}/binding` | `{dataset_id}` | `200` `Binding`: `expected[]`, `actual[]`, `matched`, `missing`, `additional`, `order_matches`, `types[]` (`compatible` \| `runtime_check` \| `incompatible`), `findings[]`, `compatible`, `source_kind` | 404, 409 `version_not_valid` |
+| `POST /pipelines/{id}/versions/{v}/review-resolutions` | `{fingerprint, note}` (note 3–1000 chars) | `201` resolution (`200` when already recorded) | 409 `validation_required` (no current report), `finding_not_resolvable` (blocking, policy or non-allowlisted finding); 404 `not_found` (unknown fingerprint); 403 |
+| `GET /pipelines/{id}/versions/{v}/review-resolutions` | — | `200` list | 404 |
+| `POST /pipelines/{id}/versions/{v}/approvals` | `{target, dataset_id, confirm: true}`; rate bucket `execute` | `201` `Approval` (all bindings, `state`, `invalid_reasons`, `expires_at`) | 409 `not_ready_for_approval`, `review_required`, `binding_incompatible`, `artifact_integrity_error`, `dataset_integrity_error`; 422 `managed_execution_unsupported`, `validation_error` (no `confirm`); 503 `execution_unavailable`; 429 |
+| `GET /pipelines/{id}/versions/{v}/approvals` | — | `200` list, newest first | 404 |
+| `GET /approvals/{id}` | — | `200` `Approval` (state re-evaluated: `valid` \| `invalid` \| `revoked` \| `expired`) | 404 |
+| `POST /approvals/{id}/revoke` | `{reason}` (3–500 chars) | `200` `Approval` | 404, 403 |
+| `POST /executions` | `{approval_id}`; optional header `Idempotency-Key` (8–128 chars of `[A-Za-z0-9._:-]`); rate bucket `execute` | `202` `Execution` (`queued`); `200` with the existing run for a repeated key | 409 `approval_invalid` (with reasons), `idempotency_conflict`; 403 `quota_exceeded` (concurrency); 503 `execution_queue_full`, `execution_unavailable`; 429 |
+| `GET /executions?pipeline_id&offset&limit` | — | `200` page of `Execution` (newest first, `limit` ≤ 100, default 20) | 404 |
+| `GET /executions/{id}` | — | `200` `Execution`: `status`, `terminal`, `attempts`, timings, `failure_code`, `failure_reason`, `metrics` (measured; `llm_calls` 0), `warnings`, `has_output`, `has_rejected`, `output_sha256`, `saved_dataset_id`, provenance ids | 404 |
+| `POST /executions/{id}/cancel` | — | `200` `Execution` (`cancelled` when it was queued, `cancelling` while it runs) | 409 `execution_finished`, 404 |
+| `GET /executions/{id}/logs` | `offset`, `limit` | `200` page of lifecycle events `{at, event, detail}` (no record values) | 404 |
+| `GET /executions/{id}/output` | `offset`, `limit` (≤ 200) | `200` `{columns, rows, offset, limit, total}` | 404 `no_output`, 410 `outputs_expired` |
+| `GET /executions/{id}/output/download` | — | `200` `text/csv` attachment (sha256 verified before serving) | 404, 410, 409 `output_integrity_error` |
+| `GET /executions/{id}/rejected` | `offset`, `limit` (≤ 200), `reason`, `step` | `200` page of `{input_row, step_id, column, reason, category, record}` plus `reasons[]` facets and `failure_policy` | 404, 410 |
+| `GET /executions/{id}/rejected/download` | — | `200` `text/csv` | 404, 410 |
+| `POST /executions/{id}/save-dataset` | `{name?}` | `201` `{dataset_id, execution_id}`; `200` when already saved | 404 `no_output` (only successful runs publish output), 410 `outputs_expired`, 403 `quota_exceeded` and other dataset-upload errors |
+
+Failure codes on runs: `approval_invalid`, `timeout`, `out_of_memory`, `sandbox_error`,
+`failure_policy_triggered`, `input_rejected`, `review_required`, `pipeline_failed`,
+`pipeline_crashed`, `output_too_large`, `output_missing`, `output_contract_violation`,
+`storage_quota_exceeded`, `infrastructure_unavailable`, `internal_error`.
+
+`DatasetResponse.source_execution_id` names the run whose output a dataset was saved from.
+Validation issues (M5) now carry `fingerprint` and `resolvable`.
+
 ## 6. Future modules [Planned]
 
 | Module | Milestone | Indicative endpoints |
 |--------|-----------|----------------------|
-| Pipelines | M5 | `POST /pipelines/{id}/versions/{v}/validate` (M3 planning and M4 compilation are implemented above) |
-| Execution | M6 | `POST /pipelines/{id}/versions/{v}/approve`, `POST /pipelines/{id}/versions/{v}/executions`, `GET /executions/{id}`, `GET /executions/{id}/logs` |
 | Monitoring | M7 | `GET /metrics` (Prometheus, internal), `GET /monitoring/executions/summary`, `GET /monitoring/datasets/{id}/drift` |
 
 ### Failure policies and planning metrics (M4.1 refinement)
