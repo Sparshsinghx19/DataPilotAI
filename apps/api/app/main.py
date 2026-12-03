@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app import __version__
-from app.api.deps import WORKSPACE_HEADER
+from app.api.deps import IDEMPOTENCY_HEADER, WORKSPACE_HEADER
 from app.api.knowledge_errors import register_knowledge_exception_handlers
 from app.api.v1.router import api_router
 from app.core.body_limit import BodyLimitRule, BodySizeLimitMiddleware
@@ -137,8 +137,16 @@ def create_app(
         # Session cookie; origins are an explicit allowlist (wildcards rejected by Settings).
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", REQUEST_ID_HEADER, CLIENT_HEADER, WORKSPACE_HEADER],
-        expose_headers=[REQUEST_ID_HEADER],
+        # Exactly the headers the web client sends. Idempotency-Key: POST /executions (M6).
+        allow_headers=[
+            "Content-Type",
+            REQUEST_ID_HEADER,
+            CLIENT_HEADER,
+            WORKSPACE_HEADER,
+            IDEMPOTENCY_HEADER,
+        ],
+        # Content-Disposition: the web client reads the download file name (artifacts, outputs).
+        expose_headers=[REQUEST_ID_HEADER, "Content-Disposition"],
         max_age=600,
     )
 

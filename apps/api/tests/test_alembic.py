@@ -52,9 +52,10 @@ def test_migration_revisions_discoverable_and_valid() -> None:
     cfg = get_alembic_config()
     script_dir = ScriptDirectory.from_config(cfg)
     head_rev = script_dir.get_current_head()
-    assert head_rev == "0012"
+    assert head_rev == "0013"
 
     for rev, down in (
+        ("0013", "0012"),
         ("0012", "0011"),
         ("0011", "0010"),
         ("0010", "0009"),

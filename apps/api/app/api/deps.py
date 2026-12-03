@@ -73,6 +73,7 @@ DbSessionDep = Annotated[AsyncSession, Depends(get_db_session)]
 # --- Authentication & workspaces (Milestone 2.5) -----------------------------------------
 
 WORKSPACE_HEADER = "X-Workspace-Id"
+IDEMPOTENCY_HEADER = "Idempotency-Key"  # POST /executions; also allowed by CORS (main.py)
 
 
 def get_rate_limiter(request: Request) -> RateLimiter:
@@ -179,7 +180,7 @@ async def get_writable_workspace(ctx: WorkspaceDep) -> WorkspaceContext:
 WritableWorkspaceDep = Annotated[WorkspaceContext, Depends(get_writable_workspace)]
 RateLimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 
-RateBucket = Literal["upload", "ai", "reindex"]
+RateBucket = Literal["upload", "ai", "reindex", "execute"]
 
 
 def rate_limit(bucket: RateBucket) -> Any:

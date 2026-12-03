@@ -26,6 +26,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.knowledge.types import IN_PROGRESS_STATUSES
 from app.models.dataset import Dataset
+from app.models.execution import PipelineExecution
 from app.models.identity import Workspace
 from app.models.knowledge import DocumentChunk, KnowledgeDocument
 from app.models.usage import LLMUsageEvent
@@ -85,7 +86,7 @@ async def _scalar_int(session: AsyncSession, stmt: object) -> int:
 
 
 async def measure_storage(session: AsyncSession, workspace_id: UUID) -> tuple[int, int, int]:
-    """(dataset count, document count, stored bytes across both)."""
+    """(dataset count, document count, stored bytes: datasets, documents, execution outputs)."""
     datasets = await session.execute(
         select(func.count(), func.coalesce(func.sum(Dataset.file_size_bytes), 0)).where(
             Dataset.workspace_id == workspace_id
@@ -98,7 +99,22 @@ async def measure_storage(session: AsyncSession, workspace_id: UUID) -> tuple[in
         )
     )
     k_count, k_bytes = documents.one()
-    return int(d_count), int(k_count), int(d_bytes) + int(k_bytes)
+    # Retained execution outputs and rejected records (M6) count towards stored bytes.
+    e_bytes = await session.scalar(
+        select(
+            func.coalesce(
+                func.sum(
+                    func.coalesce(PipelineExecution.output_bytes, 0)
+                    + func.coalesce(PipelineExecution.rejected_bytes, 0)
+                ),
+                0,
+            )
+        ).where(
+            PipelineExecution.workspace_id == workspace_id,
+            PipelineExecution.outputs_purged_at.is_(None),
+        )
+    )
+    return int(d_count), int(k_count), int(d_bytes) + int(k_bytes) + int(e_bytes or 0)
 
 
 async def count_ingesting(session: AsyncSession, workspace_id: UUID) -> int:

@@ -106,6 +106,14 @@ class Dataset(Base):
         doc="Cached M4.1 data intelligence report (aggregates only; keyed by analysis version, "
         "budget and checksum, recomputed when stale).",
     )
+    source_execution_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("pipeline_executions.id", ondelete="SET NULL", use_alter=True),
+        nullable=True,
+        unique=True,
+        default=None,
+        doc="M6 provenance: the pipeline execution whose output this dataset was saved from.",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

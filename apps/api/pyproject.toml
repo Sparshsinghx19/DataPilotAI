@@ -22,6 +22,7 @@ dependencies = [
     "boto3>=1.35",
     "langgraph>=0.2",
     "pyyaml>=6.0,<7",
+    "rq>=2.0",
 ]
 
 [dependency-groups]

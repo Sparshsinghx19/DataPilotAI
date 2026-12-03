@@ -214,6 +214,41 @@ class Settings(BaseSettings):
     # semantics are reported as not executed.
     validation_sql_url: SecretStr | None = None
 
+    # --- Execution (Milestone 6, docs/execution.md) -----------------------------------
+    # "docker": every run of generated code (managed execution and M5 synthetic tests) happens
+    # in the hardened runner container. "process": a bounded local subprocess, for unit tests and
+    # machines without Docker only; it is not a security boundary and production refuses it.
+    # "disabled": no code runs; managed execution is unavailable and synthetic evidence is
+    # reported as unavailable (never as passed).
+    execution_sandbox: Literal["docker", "process", "disabled"] = "docker"
+    execution_runner_image: str = Field(
+        default="datapilot-runner:1",
+        pattern=r"^[a-z0-9][a-z0-9._/-]{0,120}(:[A-Za-z0-9._-]{1,64})?$",
+    )
+    execution_docker_bin: str = "docker"
+    execution_queue_name: str = Field(default="datapilot-executions", pattern=r"^[a-z0-9-]{1,64}$")
+    execution_timeout_seconds: int = Field(default=300, ge=5, le=3600)
+    execution_memory_mb: int = Field(default=768, ge=128, le=16384)
+    execution_cpus: float = Field(default=1.0, gt=0, le=8)
+    execution_pids_limit: int = Field(default=64, ge=16, le=1024)
+    execution_tmpfs_mb: int = Field(default=256, ge=16, le=8192)
+    execution_max_input_bytes: int = Field(default=64 * 1024 * 1024, ge=1024)
+    execution_max_input_rows: int = Field(default=1_000_000, ge=1)
+    execution_max_input_columns: int = Field(default=500, ge=1)
+    execution_max_output_bytes: int = Field(default=64 * 1024 * 1024, ge=1024)
+    execution_max_diagnostic_bytes: int = Field(default=16_000, ge=1024, le=1_000_000)
+    execution_max_events: int = Field(default=100, ge=10, le=1000)
+    execution_max_concurrent_per_workspace: int = Field(default=2, ge=1, le=50)
+    execution_max_queued_global: int = Field(default=20, ge=1, le=10_000)
+    execution_max_attempts: int = Field(default=3, ge=1, le=10)
+    execution_heartbeat_seconds: int = Field(default=5, ge=1, le=60)
+    execution_stale_after_seconds: int = Field(default=120, ge=15, le=3600)
+    execution_requeue_after_seconds: int = Field(default=300, ge=30, le=86_400)
+    execution_approval_ttl_hours: int = Field(default=168, ge=1, le=24 * 90)
+    execution_output_retention_days: int = Field(default=30, ge=1, le=3650)
+    rate_limit_execute_per_user: int = Field(default=30, ge=1)
+    rate_limit_execute_window_seconds: int = Field(default=3600, ge=1)
+
     # --- Backends (production requires the P1 implementations) -------------
     vector_backend: Literal["chroma"] = "chroma"
     storage_backend: Literal["local", "s3"] = "local"
@@ -363,6 +398,8 @@ class Settings(BaseSettings):
             problems.append("POSTGRES_PASSWORD is a development placeholder")
         if self.redis_password is None or self.redis_password.get_secret_value() in _WEAK_SECRETS:
             problems.append("REDIS_PASSWORD must be set to a non-placeholder value")
+        if self.execution_sandbox == "process":
+            problems.append("EXECUTION_SANDBOX=process is not an isolation boundary; use docker")
         if problems:
             raise ValueError("Insecure production configuration: " + "; ".join(problems))
         return self

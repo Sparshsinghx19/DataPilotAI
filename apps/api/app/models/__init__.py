@@ -3,6 +3,11 @@
 from app.db.base import Base
 from app.models.artifact import PipelineArtifact
 from app.models.dataset import Dataset
+from app.models.execution import (
+    PipelineApproval,
+    PipelineExecution,
+    PipelineReviewResolution,
+)
 from app.models.identity import AuthSession, EmailToken, User, Workspace, WorkspaceMember
 from app.models.knowledge import (
     DocumentChunk,
@@ -25,7 +30,10 @@ __all__ = [
     "KnowledgeMessage",
     "LLMUsageEvent",
     "Pipeline",
+    "PipelineApproval",
     "PipelineArtifact",
+    "PipelineExecution",
+    "PipelineReviewResolution",
     "PipelineValidationReport",
     "PipelineVersion",
     "User",

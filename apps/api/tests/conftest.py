@@ -28,6 +28,8 @@ def make_settings(**overrides: object) -> Settings:
         "postgres_password": "test-password",
         "cors_origins": [TEST_ORIGIN],
         "health_check_timeout_seconds": 0.5,
+        # Unit tests never need Docker: generated code runs in the process sandbox.
+        "execution_sandbox": "process",
         # Never write test uploads or indexes into the repository's storage/ directory.
         "storage_dir": Path(tempfile.mkdtemp(prefix="datapilot-test-")),
         "chroma_persist_dir": Path(tempfile.mkdtemp(prefix="datapilot-test-chroma-")),

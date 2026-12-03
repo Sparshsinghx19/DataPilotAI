@@ -6,6 +6,7 @@ from app.api.v1.routes import (
     auth,
     datasets,
     documents,
+    executions,
     health,
     knowledge,
     pipelines,
@@ -20,3 +21,4 @@ api_router.include_router(documents.router)
 api_router.include_router(knowledge.router)
 api_router.include_router(workspace.router)
 api_router.include_router(pipelines.router)
+api_router.include_router(executions.router)

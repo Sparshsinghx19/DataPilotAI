@@ -21,6 +21,8 @@ class DatasetResponse(BaseModel):
     checksum_sha256: str
     row_count: int | None = None
     column_count: int | None = None
+    # M6 provenance: the execution this dataset was saved from (None for uploads).
+    source_execution_id: UUID | None = None
     created_at: datetime
     updated_at: datetime
 
