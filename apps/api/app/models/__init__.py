@@ -15,6 +15,14 @@ from app.models.knowledge import (
     KnowledgeDocument,
     KnowledgeMessage,
 )
+from app.models.operations import (
+    MonitoringRule,
+    OperationalAlert,
+    PipelineSchedule,
+    PipelineScheduleOccurrence,
+    PipelineScheduleRevision,
+    ServiceHeartbeat,
+)
 from app.models.pipeline import Pipeline, PipelineVersion
 from app.models.usage import LLMUsageEvent
 from app.models.validation import PipelineValidationReport
@@ -29,13 +37,19 @@ __all__ = [
     "KnowledgeDocument",
     "KnowledgeMessage",
     "LLMUsageEvent",
+    "MonitoringRule",
+    "OperationalAlert",
     "Pipeline",
     "PipelineApproval",
     "PipelineArtifact",
     "PipelineExecution",
     "PipelineReviewResolution",
+    "PipelineSchedule",
+    "PipelineScheduleOccurrence",
+    "PipelineScheduleRevision",
     "PipelineValidationReport",
     "PipelineVersion",
+    "ServiceHeartbeat",
     "User",
     "Workspace",
     "WorkspaceMember",

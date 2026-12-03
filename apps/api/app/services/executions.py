@@ -166,6 +166,11 @@ async def body(session: AsyncSession, row: PipelineExecution) -> dict[str, Any]:
         "outputs_purged_at": row.outputs_purged_at,
         "saved_dataset_id": await _saved_dataset(session, row),
         "requested_by_user_id": row.requested_by_user_id,
+        "trigger": row.trigger,
+        "schedule_id": row.schedule_id,
+        "occurrence_id": row.occurrence_id,
+        "retry_of_execution_id": row.retry_of_execution_id,
+        "next_attempt_at": row.next_attempt_at,
     }
 
 
@@ -191,8 +196,17 @@ async def create(
     ctx: WorkspaceContext,
     approval_id: UUID,
     idempotency_key: str | None,
+    *,
+    trigger: str = "manual",
+    schedule_id: UUID | None = None,
+    occurrence_id: UUID | None = None,
+    retry_of: UUID | None = None,
 ) -> tuple[dict[str, Any], bool]:
-    """Record and dispatch a run of an approved configuration. Returns (body, created)."""
+    """Record and dispatch a run of an approved configuration. Returns (body, created).
+
+    The single entry point for every run (manual, scheduled, user retry): the approval is
+    re-checked here for the requesting principal, quotas are enforced under the workspace lock,
+    and the worker re-verifies everything again before execution."""
     if idempotency_key:
         existing = await session.scalar(
             select(PipelineExecution).where(
@@ -267,19 +281,42 @@ async def create(
         metrics={},
         warnings=[],
         events=[],
+        trigger=trigger,
+        schedule_id=schedule_id,
+        occurrence_id=occurrence_id,
+        retry_of_execution_id=retry_of,
     )
-    event(row, "queued", "approval verified")
+    event(row, "queued", f"approval verified ({trigger})")
     session.add(row)
     try:
         await session.commit()
     except IntegrityError:
         await session.rollback()
-        return await create(session, storage, settings, ctx, approval_id, idempotency_key)
+        return await create(
+            session,
+            storage,
+            settings,
+            ctx,
+            approval_id,
+            idempotency_key,
+            trigger=trigger,
+            schedule_id=schedule_id,
+            occurrence_id=occurrence_id,
+            retry_of=retry_of,
+        )
     await session.refresh(row)
     await dispatch(session, settings, row)
     logger.info(
         "execution created",
-        extra={"execution_id": str(row.id), "pipeline_id": str(row.pipeline_id)},
+        extra={
+            "execution_id": str(row.id),
+            "pipeline_id": str(row.pipeline_id),
+            "workspace_id": str(row.workspace_id),
+            "event_type": "execution_created",
+            "trigger": trigger,
+            "schedule_id": str(schedule_id) if schedule_id else None,
+            "occurrence_id": str(occurrence_id) if occurrence_id else None,
+        },
     )
     return await body(session, row), True
 

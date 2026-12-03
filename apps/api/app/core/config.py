@@ -248,6 +248,30 @@ class Settings(BaseSettings):
     execution_output_retention_days: int = Field(default=30, ge=1, le=3650)
     rate_limit_execute_per_user: int = Field(default=30, ge=1)
     rate_limit_execute_window_seconds: int = Field(default=3600, ge=1)
+    # Transient-failure retries wait base * 2^(attempt-1) seconds (+ up to 25% jitter).
+    execution_retry_base_seconds: int = Field(default=15, ge=1, le=3600)
+    execution_retry_max_delay_seconds: int = Field(default=600, ge=1, le=86_400)
+
+    # --- Operations (Milestone 7, docs/operations.md) ---------------------------------
+    # The scheduler process (``python -m app.operations.scheduler``) polls PostgreSQL; schedules
+    # are never held only in memory. Granularity is one poll interval.
+    scheduler_poll_seconds: float = Field(default=15.0, ge=1, le=300)
+    # Shortest allowed gap between two occurrences of one schedule (interval and cron).
+    schedule_min_interval_seconds: int = Field(default=300, ge=60, le=86_400)
+    # An occurrence more than this late is "missed" (handled by the schedule's misfire policy).
+    schedule_misfire_grace_seconds: int = Field(default=300, ge=30, le=86_400)
+    # Missed occurrences recorded individually after downtime (the rest are counted, not run).
+    schedule_max_missed_recorded: int = Field(default=10, ge=1, le=100)
+    schedule_max_per_workspace: int = Field(default=50, ge=1, le=1000)
+    # A claimed-but-unfinished occurrence is re-processed after this lease (crash recovery).
+    schedule_claim_lease_seconds: int = Field(default=120, ge=15, le=3600)
+    # Warn this long before a schedule's approval expires.
+    schedule_approval_warning_hours: int = Field(default=24, ge=1, le=24 * 30)
+    # A component whose heartbeat is older than this is reported unavailable.
+    operations_heartbeat_stale_seconds: int = Field(default=90, ge=15, le=3600)
+    # Retention: resolved alerts and finished schedule occurrences older than this are removed.
+    operations_retention_days: int = Field(default=180, ge=7, le=3650)
+    monitoring_max_rules_per_workspace: int = Field(default=50, ge=1, le=500)
 
     # --- Backends (production requires the P1 implementations) -------------
     vector_backend: Literal["chroma"] = "chroma"

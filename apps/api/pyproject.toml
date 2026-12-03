@@ -23,6 +23,8 @@ dependencies = [
     "langgraph>=0.2",
     "pyyaml>=6.0,<7",
     "rq>=2.0",
+    "croniter>=6.0",
+    "tzdata>=2024.1",
 ]
 
 [dependency-groups]

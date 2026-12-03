@@ -48,6 +48,10 @@ EXECUTION_STATUSES = (
     "timed_out",
 )
 
+# How a run was started (M7): a person, a schedule occurrence, or a person retrying a failed run.
+# Infrastructure retries re-queue the same execution (``attempts``); they are not new runs.
+EXECUTION_TRIGGERS = ("manual", "scheduled", "retry")
+
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -160,6 +164,17 @@ class PipelineExecution(Base):
         Index("ix_pipeline_executions_workspace", "workspace_id", "created_at"),
         Index("ix_pipeline_executions_pipeline", "pipeline_id", "created_at"),
         Index("ix_pipeline_executions_status", "status", "heartbeat_at"),
+        CheckConstraint(
+            "trigger IN (" + ", ".join(f"'{t}'" for t in EXECUTION_TRIGGERS) + ")",
+            name="trigger_valid",
+        ),
+        UniqueConstraint("occurrence_id", name="uq_pipeline_executions_occurrence"),
+        Index("ix_pipeline_executions_workspace_status", "workspace_id", "status", "created_at"),
+        Index("ix_pipeline_executions_workspace_finished", "workspace_id", "finished_at"),
+        Index("ix_pipeline_executions_dataset", "dataset_id", "created_at"),
+        Index("ix_pipeline_executions_schedule", "schedule_id", "created_at"),
+        Index("ix_pipeline_executions_retry_of", "retry_of_execution_id"),
+        Index("ix_pipeline_executions_alerts_pending", "alerts_evaluated_at", "finished_at"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -211,5 +226,38 @@ class PipelineExecution(Base):
     rejected_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     rejected_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     outputs_purged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # --- Milestone 7: trigger provenance, retry backoff and queryable measurements -----------
+    trigger: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="manual", server_default="manual"
+    )
+    schedule_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("pipeline_schedules.id", ondelete="SET NULL"), nullable=True
+    )
+    occurrence_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey(
+            "pipeline_schedule_occurrences.id",
+            ondelete="SET NULL",
+            name="fk_pipeline_executions_occurrence",
+        ),
+        nullable=True,
+    )
+    retry_of_execution_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey(
+            "pipeline_executions.id", ondelete="SET NULL", name="fk_pipeline_executions_retry_of"
+        ),
+        nullable=True,
+    )
+    # Earliest time a re-queued (transient failure) run may be claimed again (backoff).
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Copies of measured metrics (set when the run finishes) so operations queries aggregate in
+    # SQL without reading JSON. NULL means not measured, never zero.
+    input_rows: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    output_rows: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    rejected_rows: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Set once the operations monitor has evaluated this finished run (alerts and rules).
+    alerts_evaluated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

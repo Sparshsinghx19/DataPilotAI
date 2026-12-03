@@ -530,12 +530,50 @@ def test_transient_infrastructure_errors_retry_then_fail(h: Harness) -> None:
     pid, ds = _ready(h)
     run = _execute(h, _approve(h, pid, ds).json()["id"]).json()
     down = ScriptedSandbox(SandboxUnavailable("Docker is not available."))
-    for _ in range(h.settings.execution_max_attempts - 1):
+    for attempt in range(1, h.settings.execution_max_attempts):
         assert _run(h, run["id"], down) == "queued"
+        body = _get(h, run["id"])
+        # Exponential backoff: the re-queued run cannot be claimed before next_attempt_at.
+        assert body["next_attempt_at"] is not None
+        assert body["attempts"] == attempt
+        assert _run(h, run["id"], down) == "queued"  # a duplicate delivery during backoff
+        assert _get(h, run["id"])["attempts"] == attempt
+        _elapse_backoff(h, run["id"])
     assert _run(h, run["id"], down) == "failed"
     body = _get(h, run["id"])
     assert body["failure_code"] == "infrastructure_unavailable"
     assert body["attempts"] == h.settings.execution_max_attempts
+    assert [e["event"] for e in body_events(h, run["id"])].count("retry_scheduled") == (
+        h.settings.execution_max_attempts - 1
+    )
+
+
+def _elapse_backoff(h: Harness, execution_id: str) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    _db(
+        h,
+        lambda c: c.execute(
+            update(PipelineExecution)
+            .where(PipelineExecution.id == UUID(execution_id))
+            .values(next_attempt_at=datetime.now(UTC) - timedelta(seconds=1))
+        ),
+    )
+
+
+def body_events(h: Harness, execution_id: str) -> list[dict[str, Any]]:
+    return h.client.get(f"{API}/executions/{execution_id}/logs").json()["items"]  # type: ignore[no-any-return]
+
+
+def test_retry_delay_is_exponential_bounded_and_jittered(h: Harness) -> None:
+    s = h.settings
+    for attempt in (1, 2, 3, 10):
+        base = min(
+            s.execution_retry_base_seconds * 2 ** (attempt - 1), s.execution_retry_max_delay_seconds
+        )
+        for _ in range(20):
+            d = worker.retry_delay(s, attempt)
+            assert base <= d <= base * 1.25
 
 
 def test_storage_failure_during_publication_retries_and_exposes_nothing(

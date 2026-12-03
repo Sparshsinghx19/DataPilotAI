@@ -1026,6 +1026,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "boto3" },
     { name = "chromadb" },
+    { name = "croniter" },
     { name = "fastapi" },
     { name = "httpx2" },
     { name = "langgraph" },
@@ -1039,6 +1040,7 @@ dependencies = [
     { name = "rq" },
     { name = "sentence-transformers" },
     { name = "sqlalchemy", extra = ["asyncio"] },
+    { name = "tzdata" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -1060,6 +1062,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.30" },
     { name = "boto3", specifier = ">=1.35" },
     { name = "chromadb", specifier = ">=1.0" },
+    { name = "croniter", specifier = ">=6.0" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx2", specifier = ">=2.16" },
     { name = "langgraph", specifier = ">=0.2" },
@@ -1073,6 +1076,7 @@ requires-dist = [
     { name = "rq", specifier = ">=2.0" },
     { name = "sentence-transformers", specifier = ">=5" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
+    { name = "tzdata", specifier = ">=2024.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
 ]
 

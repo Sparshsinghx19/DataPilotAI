@@ -155,6 +155,11 @@ class ExecutionResponse(BaseModel):
     outputs_purged_at: datetime | None
     saved_dataset_id: UUID | None
     requested_by_user_id: UUID | None
+    trigger: Literal["manual", "scheduled", "retry"] = "manual"
+    schedule_id: UUID | None = None
+    occurrence_id: UUID | None = None
+    retry_of_execution_id: UUID | None = None
+    next_attempt_at: datetime | None = None
 
 
 class ExecutionListResponse(BaseModel):

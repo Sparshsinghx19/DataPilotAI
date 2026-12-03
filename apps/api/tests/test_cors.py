@@ -75,3 +75,75 @@ def test_download_file_name_is_readable_cross_origin(client: TestClient) -> None
 
     exposed = response.headers["access-control-expose-headers"].lower()
     assert "content-disposition" in exposed
+
+
+# M7 write requests, exactly as the web client sends them (apps/web/src/lib/api/operations.ts):
+# JSON body (except bodiless POST/DELETE), CSRF client header, workspace header.
+M7_PREFLIGHTS = [
+    ("/api/v1/schedules", "POST", "content-type,x-datapilot-client,x-workspace-id"),
+    ("/api/v1/schedules/preview", "POST", "content-type,x-datapilot-client,x-workspace-id"),
+    (
+        "/api/v1/schedules/00000000-0000-4000-8000-000000000000",
+        "PATCH",
+        "content-type,x-datapilot-client,x-workspace-id",
+    ),
+    (
+        "/api/v1/schedules/00000000-0000-4000-8000-000000000000/state",
+        "POST",
+        "content-type,x-datapilot-client,x-workspace-id",
+    ),
+    (
+        "/api/v1/schedules/00000000-0000-4000-8000-000000000000/run",
+        "POST",
+        "x-datapilot-client,x-workspace-id",
+    ),
+    (
+        "/api/v1/alerts/00000000-0000-4000-8000-000000000000/acknowledge",
+        "POST",
+        "x-datapilot-client,x-workspace-id",
+    ),
+    (
+        "/api/v1/monitoring-rules/00000000-0000-4000-8000-000000000000",
+        "DELETE",
+        "x-datapilot-client,x-workspace-id",
+    ),
+    (
+        "/api/v1/operations/executions/00000000-0000-4000-8000-000000000000/retry",
+        "POST",
+        "idempotency-key,x-datapilot-client,x-workspace-id",
+    ),
+]
+
+
+def test_operations_write_preflights_are_accepted_for_the_allowed_origin(
+    client: TestClient,
+) -> None:
+    for path, method, headers in M7_PREFLIGHTS:
+        response = client.options(
+            path,
+            headers={
+                "Origin": TEST_ORIGIN,
+                "Access-Control-Request-Method": method,
+                "Access-Control-Request-Headers": headers,
+            },
+        )
+        assert response.status_code == 200, (path, response.text)
+        h = response.headers
+        assert h["access-control-allow-origin"] == TEST_ORIGIN
+        assert method in h["access-control-allow-methods"]
+        allowed = {x.strip().lower() for x in h["access-control-allow-headers"].split(",")}
+        assert set(headers.split(",")) <= allowed, path
+
+
+def test_operations_write_preflights_are_denied_for_another_origin(client: TestClient) -> None:
+    for path, method, headers in M7_PREFLIGHTS:
+        response = client.options(
+            path,
+            headers={
+                "Origin": "https://evil.example.com",
+                "Access-Control-Request-Method": method,
+                "Access-Control-Request-Headers": headers,
+            },
+        )
+        assert response.status_code == 400, path
+        assert "access-control-allow-origin" not in response.headers

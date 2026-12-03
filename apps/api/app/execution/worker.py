@@ -31,6 +31,7 @@ import hashlib
 import io
 import logging
 import os
+import random
 import socket
 import threading
 import time
@@ -55,6 +56,7 @@ from app.execution.sandbox import (
     create_sandbox,
 )
 from app.models.execution import PipelineApproval, PipelineExecution
+from app.operations import heartbeat
 from app.pipelines.spec import CastTypesStep, PipelineSpec, RenameColumnsStep
 from app.services import approvals, quotas
 from app.services.executions import event, output_key
@@ -132,13 +134,52 @@ async def _finish(
             row.metrics = metrics
         if warnings is not None:
             row.warnings = warnings
+        _record_measurements(row)
         event(row, status, code or "", limit=ctx.settings.execution_max_events)
         await session.commit()
         logger.info(
             "execution finished",
-            extra={"execution_id": str(execution_id), "status": status, "code": code},
+            extra={
+                "execution_id": str(execution_id),
+                "workspace_id": str(row.workspace_id),
+                "pipeline_id": str(row.pipeline_id),
+                "event_type": "execution_finished",
+                "status": status,
+                "error_category": code,
+                "attempt": row.attempts,
+                "duration_ms": row.duration_ms,
+            },
         )
         return status
+
+
+def _record_measurements(row: PipelineExecution) -> None:
+    """Copy measured values into the queryable columns (NULL = not measured, never zero)."""
+    metrics = row.metrics or {}
+    failure = metrics.get("failure") or {}
+
+    def count(*values: Any) -> int | None:
+        for value in values:
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+        return None
+
+    row.input_rows = count(metrics.get("input_rows"), failure.get("rows_read"))
+    row.output_rows = count(metrics.get("output_rows"))
+    row.rejected_rows = count(metrics.get("rejected_rows"), failure.get("rows_rejected"))
+    if row.started_at is not None and row.finished_at is not None:
+        started = row.started_at if row.started_at.tzinfo else row.started_at.replace(tzinfo=UTC)
+        finished = (
+            row.finished_at if row.finished_at.tzinfo else row.finished_at.replace(tzinfo=UTC)
+        )
+        row.duration_ms = max(0, int((finished - started).total_seconds() * 1000))
+
+
+def retry_delay(settings: Settings, attempt: int) -> float:
+    """Exponential backoff with up to 25% jitter for transient-failure retries."""
+    base = settings.execution_retry_base_seconds * (2 ** max(0, attempt - 1))
+    delay = min(float(base), float(settings.execution_retry_max_delay_seconds))
+    return delay + random.uniform(0, delay * 0.25)  # noqa: S311 - jitter, not security
 
 
 async def _requeue_or_fail(ctx: Context, execution_id: UUID, why: str) -> str:
@@ -154,15 +195,23 @@ async def _requeue_or_fail(ctx: Context, execution_id: UUID, why: str) -> str:
             row.failure_code = "cancelled"
             event(row, "cancelled", "cancelled while infrastructure was unavailable")
         elif row.attempts < ctx.settings.execution_max_attempts:
+            delay = retry_delay(ctx.settings, row.attempts)
             row.status = "queued"
-            row.enqueued_at = None  # the maintenance loop re-dispatches it
+            row.enqueued_at = None  # the maintenance loop re-dispatches it after the backoff
             row.worker_id = None
-            event(row, "retry_scheduled", why[:200], limit=ctx.settings.execution_max_events)
+            row.next_attempt_at = datetime.now(UTC) + timedelta(seconds=delay)
+            event(
+                row,
+                "retry_scheduled",
+                f"{why[:160]}; attempt {row.attempts + 1} in {int(delay)}s",
+                limit=ctx.settings.execution_max_events,
+            )
         else:
             row.status = "failed"
             row.finished_at = datetime.now(UTC)
             row.failure_code = "infrastructure_unavailable"
             row.failure_reason = f"Execution infrastructure was unavailable: {why}"[:2000]
+            _record_measurements(row)
             event(row, "failed", "infrastructure_unavailable")
         await session.commit()
         return row.status
@@ -179,17 +228,30 @@ def _limits(approved: dict[str, Any], settings: Settings) -> Limits:
 
 async def process(ctx: Context, execution_id: UUID) -> str:
     """Run one execution. Returns the resulting state."""
+    now = datetime.now(UTC)
     async with ctx.sessions() as session:
-        claimed = await _guarded(
-            session,
-            execution_id,
-            {"queued"},
-            status="preparing",
-            attempts=PipelineExecution.attempts + 1,
-            worker_id=ctx.worker_id,
-            started_at=datetime.now(UTC),
-            heartbeat_at=datetime.now(UTC),
+        # Conditional claim: only a queued run whose retry backoff (if any) has elapsed.
+        result = await session.execute(
+            update(PipelineExecution)
+            .where(
+                PipelineExecution.id == execution_id,
+                PipelineExecution.status == "queued",
+                or_(
+                    PipelineExecution.next_attempt_at.is_(None),
+                    PipelineExecution.next_attempt_at <= now,
+                ),
+            )
+            .values(
+                status="preparing",
+                attempts=PipelineExecution.attempts + 1,
+                worker_id=ctx.worker_id,
+                started_at=now,
+                heartbeat_at=now,
+                next_attempt_at=None,
+            )
+            .returning(PipelineExecution.id)
         )
+        claimed = result.scalar_one_or_none() is not None
         await session.commit()
     if not claimed:
         logger.info(
@@ -217,9 +279,19 @@ async def process(ctx: Context, execution_id: UUID) -> str:
 
 async def _prepare_and_run(ctx: Context, execution_id: UUID) -> str:
     settings = ctx.settings
+    prepare_started = time.monotonic()
+    timings: dict[str, int] = {}
     async with ctx.sessions() as session:
         row = await session.get(PipelineExecution, execution_id)
         assert row is not None  # noqa: S101 - just claimed
+        if row.started_at is not None and row.created_at is not None:
+            created = (
+                row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=UTC)
+            )
+            started = (
+                row.started_at if row.started_at.tzinfo else row.started_at.replace(tzinfo=UTC)
+            )
+            timings["queue_ms"] = max(0, int((started - created).total_seconds() * 1000))
         approval = await session.get(PipelineApproval, row.approval_id)
         if approval is None:
             return await _finish(
@@ -301,6 +373,7 @@ async def _prepare_and_run(ctx: Context, execution_id: UUID) -> str:
             reason="Cancelled before the sandbox started.",
             allowed=frozenset({"cancelling"}),
         )
+    timings["prepare_ms"] = int((time.monotonic() - prepare_started) * 1000)
     image = getattr(ctx.sandbox, "image", None)
     async with ctx.sessions() as session:
         await session.execute(
@@ -332,7 +405,7 @@ async def _prepare_and_run(ctx: Context, execution_id: UUID) -> str:
         stop.set()
         await beat
     return await _conclude(
-        ctx, execution_id, workspace_id, verified.spec, run, data, failure_policy, limits
+        ctx, execution_id, workspace_id, verified.spec, run, data, failure_policy, limits, timings
     )
 
 
@@ -362,9 +435,22 @@ async def _heartbeat(
 
 
 def _count_rows(data: bytes) -> tuple[list[str], int]:
+    header, count, _ = _scan_output(data)
+    return header, count
+
+
+def _scan_output(data: bytes) -> tuple[list[str], int, dict[str, int]]:
+    """Header, row count and per-column empty-cell counts (measured, no values kept)."""
     reader = csv.reader(io.StringIO(data.decode("utf-8")))
     header = next(reader, [])
-    return header, sum(1 for _ in reader)
+    empty = [0] * len(header)
+    count = 0
+    for record in reader:
+        count += 1
+        for i, value in enumerate(record[: len(header)]):
+            if value == "":
+                empty[i] += 1
+    return header, count, dict(zip(header, empty, strict=True))
 
 
 def _plan_columns(spec: PipelineSpec) -> dict[str, Any]:
@@ -417,10 +503,13 @@ async def _conclude(
     data: bytes,
     failure_policy: dict[str, Any],
     limits: Limits,
+    timings: dict[str, int] | None = None,
 ) -> str:
     settings = ctx.settings
     plan = _plan_columns(spec)
-    base = {
+    stage_timings: dict[str, Any] = {**(timings or {}), "sandbox_ms": run.duration_ms}
+    base: dict[str, Any] = {
+        "timings": stage_timings,
         "sandbox_ms": run.duration_ms,
         "input_bytes": len(data),
         "failure_policy": failure_policy,
@@ -467,6 +556,7 @@ async def _conclude(
             metrics=base,
         )
     base["pipeline_ms"] = result.duration_ms
+    stage_timings["pipeline_ms"] = result.duration_ms
     if result.exit_code == 2:
         failure = result.failure or {}
         step = str(failure.get("step") or "")
@@ -526,7 +616,8 @@ async def _conclude(
             reason="The pipeline produced no output file.",
             metrics=measured,
         )
-    header, count = _count_rows(result.output)
+    header, count, empty_cells = _scan_output(result.output)
+    measured["output_null_counts"] = empty_cells
     problems = []
     if header != plan["output_column_names"]:
         problems.append("the output columns differ from the approved plan")
@@ -579,6 +670,7 @@ async def _publish(
     warnings: list[dict[str, Any]],
 ) -> str:
     settings = ctx.settings
+    publish_started = time.monotonic()
     size = len(output) + len(rejected or b"")
     async with ctx.sessions() as session:
         await quotas.lock_workspace(session, workspace_id)
@@ -607,6 +699,13 @@ async def _publish(
     except Exception as exc:
         await _remove(ctx, keys)
         raise Transient(f"storage write failed ({type(exc).__name__})") from exc
+    metrics = {
+        **metrics,
+        "timings": {
+            **(metrics.get("timings") or {}),
+            "publish_ms": int((time.monotonic() - publish_started) * 1000),
+        },
+    }
     values: dict[str, Any] = {
         "status": status,
         "finished_at": datetime.now(UTC),
@@ -632,6 +731,8 @@ async def _publish(
         if published:
             row = await session.get(PipelineExecution, execution_id)
             if row is not None:
+                await session.refresh(row)
+                _record_measurements(row)
                 event(row, status, "results published", limit=settings.execution_max_events)
         await session.commit()
     if published:
@@ -697,6 +798,10 @@ async def maintain(ctx: Context) -> dict[str, int]:
                     or_(
                         PipelineExecution.enqueued_at.is_(None),
                         PipelineExecution.enqueued_at < redispatch_before,
+                    ),
+                    or_(
+                        PipelineExecution.next_attempt_at.is_(None),
+                        PipelineExecution.next_attempt_at <= now,
                     ),
                 )
                 .order_by(PipelineExecution.created_at)
@@ -805,6 +910,14 @@ def _maintenance_loop(settings: Settings, stop: threading.Event, interval: float
     async def once() -> None:
         ctx, engine = _context(settings)
         try:
+            ready = ctx.sandbox is not None and ctx.sandbox.check() is None
+            async with ctx.sessions() as session:
+                await heartbeat.beat(
+                    session,
+                    heartbeat.instance_id("worker", WORKER_ID),
+                    "worker",
+                    {"sandbox": settings.execution_sandbox, "sandbox_ready": ready},
+                )
             await maintain(ctx)
         finally:
             await engine.dispose()
