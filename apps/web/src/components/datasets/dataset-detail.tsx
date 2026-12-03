@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, Copy, Database, FileSpreadsheet, Loader2, Sparkles, Table2 } from "lucide-react";
 
@@ -133,9 +134,13 @@ export function DatasetDetail({ dataset, onBack }: DatasetDetailProps) {
                 {dataset.original_filename}
               </span>
               {dataset.source_execution_id ? (
-                <span className="text-muted-foreground block truncate" title={dataset.source_execution_id}>
+                <Link
+                  className="text-muted-foreground block truncate underline-offset-4 hover:underline"
+                  title={dataset.source_execution_id}
+                  href={`/operations?tab=executions&execution=${dataset.source_execution_id}`}
+                >
                   Output of pipeline execution {dataset.source_execution_id.slice(0, 8)}
-                </span>
+                </Link>
               ) : null}
             </div>
             <div>
@@ -154,6 +159,14 @@ export function DatasetDetail({ dataset, onBack }: DatasetDetailProps) {
               <span className="text-muted-foreground block mb-0.5">Ingested At</span>
               <span className="font-medium text-foreground">{formatDate(dataset.created_at)}</span>
             </div>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-4 border-t pt-3 text-xs">
+            <Link className="underline-offset-4 hover:underline" href={`/operations?tab=lineage&kind=dataset&id=${dataset.id}`}>
+              View lineage
+            </Link>
+            <Link className="underline-offset-4 hover:underline" href={`/operations?tab=executions&dataset_id=${dataset.id}`}>
+              Runs that read this dataset
+            </Link>
           </div>
         </CardContent>
       </Card>

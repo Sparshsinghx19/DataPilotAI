@@ -37,7 +37,18 @@ export function PipelineBuilder() {
   useEffect(() => {
     const controller = new AbortController();
     listPipelines(controller.signal)
-      .then((data) => setPipelines(data.items))
+      .then((data) => {
+        setPipelines(data.items);
+        // Deep link from the Operations Center (M7): /pipelines?pipeline=<id>&version=<n>
+        const params = new URLSearchParams(window.location.search);
+        const wanted = params.get("pipeline");
+        if (wanted && data.items.some((p) => p.id === wanted)) {
+          const v = Number(params.get("version"));
+          setSelected((current) => current ?? wanted);
+          if (Number.isInteger(v) && v > 0) setShownVersion((current) => current ?? v);
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+      })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) setListError(err);
       });

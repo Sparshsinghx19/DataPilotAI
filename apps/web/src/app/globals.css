@@ -172,3 +172,27 @@
 .dark .hljs-attr {
   color: oklch(0.8 0.1 250);
 }
+
+/* Operations charts (M7). Status roles are the fixed status palette; series-1 is the single
+   magnitude hue. Dark steps are selected for the dark surface, not flipped. Warning sits below 3:1
+   on light by design: every chart using it ships a legend and a table view. */
+:root {
+  --viz-good: #0aac23;
+  --viz-warning: #fbb315;
+  --viz-critical: #dc3c3d;
+  --viz-active: #257de0;
+  --viz-neutral: #a3a3a3;
+  --viz-series-1: #257de0;
+  --viz-grid: #e7e7e7;
+  --viz-axis: #c2c2c2;
+}
+.dark {
+  --viz-good: #0aac23;
+  --viz-warning: #fbb315;
+  --viz-critical: #dc3c3d;
+  --viz-active: #338ced;
+  --viz-neutral: #6b6b6b;
+  --viz-series-1: #338ced;
+  --viz-grid: #303030;
+  --viz-axis: #474747;
+}

@@ -109,6 +109,8 @@ export interface ExecutionMetrics {
   llm_calls?: number;
   failure?: Record<string, unknown>;
   diagnostics?: string;
+  timings?: Partial<Record<"queue_ms" | "prepare_ms" | "sandbox_ms" | "pipeline_ms" | "publish_ms", number>>;
+  output_null_counts?: Record<string, number>;
 }
 
 export interface Execution {
@@ -142,6 +144,11 @@ export interface Execution {
   rejected_bytes: number | null;
   outputs_purged_at: string | null;
   saved_dataset_id: string | null;
+  trigger?: "manual" | "scheduled" | "retry";
+  schedule_id?: string | null;
+  occurrence_id?: string | null;
+  retry_of_execution_id?: string | null;
+  next_attempt_at?: string | null;
 }
 
 export interface Page<T> {

@@ -16,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 
+import { SchedulePanel } from "@/components/operations/schedule-panel";
 import { ValidationErrors } from "@/components/pipelines/source-inputs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -975,11 +976,18 @@ export function ExecutionWorkspace({
               ) : null}
             </section>
 
+            <SchedulePanel pipelineId={pipelineId} version={version} approval={approvalMatches ? approval : null} />
+
             {error ? <ValidationErrors error={error} fallback="The execution request failed." /> : null}
 
             {history.length ? (
               <section className="space-y-2" aria-label="Execution history">
-                <h3 className="text-sm font-medium">Runs of this version</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-medium">Runs of this version</h3>
+                  <Link className="text-xs underline-offset-4 hover:underline" href={`/operations?tab=executions&pipeline_id=${pipelineId}`}>
+                    All runs in the Operations Center
+                  </Link>
+                </div>
                 <ul className="flex flex-wrap gap-1">
                   {history.map((r) => (
                     <li key={r.id}>
@@ -1010,7 +1018,16 @@ export function ExecutionWorkspace({
                   <span className="text-muted-foreground text-xs">
                     queued {when(selected.created_at)} · attempt {selected.attempts}
                     {selected.finished_at ? ` · finished ${when(selected.finished_at)}` : ""}
+                    {selected.trigger && selected.trigger !== "manual" ? ` · ${selected.trigger}` : ""}
                   </span>
+                  <Link
+                    className="ml-auto text-xs underline-offset-4 hover:underline"
+                    href={`/operations?tab=executions&execution=${selected.id}&pipeline_id=${pipelineId}`}
+                  >
+                    {selected.status === "failed" || selected.status === "timed_out" || selected.status === "cancelled"
+                      ? "Retry options and timings"
+                      : "Timings and lineage"}
+                  </Link>
                 </div>
                 {selected.terminal ? <Results execution={selected} onSaved={() => void reload().catch(setError)} /> : null}
               </section>

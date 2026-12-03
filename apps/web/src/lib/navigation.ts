@@ -78,17 +78,19 @@ export const platformModules: PlatformModule[] = [
     ],
   },
   {
-    href: "/monitoring",
-    label: "Monitoring",
+    href: "/operations",
+    label: "Operations Center",
     icon: Activity,
-    summary: "Track pipeline executions, failures, durations, and data quality.",
-    status: "planned",
+    summary:
+      "Monitor runs, schedule approved pipelines, trace lineage, watch data quality and respond to alerts.",
+    status: "available",
     milestone: 7,
     capabilities: [
-      "Execution history with logs and outcomes",
-      "Duration, throughput, and rejected-record metrics",
-      "Data quality and distribution change indicators",
-      "API latency and error tracking",
+      "Execution history with filters, stage timings and measured row counts",
+      "Durable schedules that never bypass approval: blocked on expiry, revocation or changed input",
+      "Dataset, run and column-level lineage from recorded provenance",
+      "Quality trends, schema drift and monitoring rules separate from failure policies",
+      "In-app alerts with deduplication, acknowledgement and automatic resolution",
     ],
   },
 ];

@@ -3,6 +3,7 @@ import { Layers } from "lucide-react";
 
 import { UserMenu } from "@/components/auth/user-menu";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
+import { AlertBell } from "@/components/operations/alert-bell";
 
 function Brand() {
   return (
@@ -19,8 +20,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-svh">
       <aside className="bg-sidebar text-sidebar-foreground hidden w-60 shrink-0 flex-col border-r md:flex">
-        <div className="flex h-14 items-center border-b px-4">
+        <div className="flex h-14 items-center justify-between border-b px-4">
           <Brand />
+          <AlertBell />
         </div>
         <div className="flex-1 overflow-y-auto p-3">
           <SidebarNav />
@@ -34,7 +36,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <header className="bg-sidebar border-b px-4 pt-3 md:hidden">
           <div className="mb-2 flex items-center justify-between gap-2">
             <Brand />
-            <UserMenu compact />
+            <div className="flex items-center gap-1">
+              <AlertBell />
+              <UserMenu compact />
+            </div>
           </div>
           <SidebarNav orientation="horizontal" />
         </header>

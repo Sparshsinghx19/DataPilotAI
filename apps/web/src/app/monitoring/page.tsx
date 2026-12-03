@@ -1,9 +1,6 @@
-import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 
-import { ModulePlaceholder } from "@/components/common/module-placeholder";
-
-export const metadata: Metadata = { title: "Monitoring" };
-
+/** The Monitoring placeholder became the Operations Center in Milestone 7. */
 export default function MonitoringPage() {
-  return <ModulePlaceholder href="/monitoring" />;
+  redirect("/operations");
 }

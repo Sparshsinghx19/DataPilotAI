@@ -21,6 +21,10 @@ const api = vi.hoisted(() => ({
   getRejected: vi.fn(),
   getExecutionLogs: vi.fn(),
 }));
+vi.mock("@/lib/api/operations", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/operations")>()),
+  listSchedules: vi.fn().mockResolvedValue({ items: [], total: 0, offset: 0, limit: 50 }),
+}));
 vi.mock("@/lib/api/validation", async (orig) => ({
   ...(await orig<typeof import("@/lib/api/validation")>()),
   getValidation: api.getValidation,
