@@ -81,7 +81,16 @@ revision references checked against the earlier version (`preserve_steps`, `step
 Validator 1.2.2: constraint ids are unique per report (namespaced per
 extracted text). Validator 1.2.1: recommendation decision
 summaries ("Accepted:"/"Rejected:") are never requirement or authorization text.
-M6 released as v0.6.0. Next: M7 (only when asked); P1 items in
+M6 released as v0.6.0.
+**M7 implemented** (`docs/operations.md`, awaiting review): Operations Center `/operations`;
+`app/operations/` (schedule_calc, schedules, scheduler process `uv run python -m
+app.operations.scheduler`, monitor/alerts/rules, analytics, recovery, lineage, quality, health);
+migration 0014. Schedules never bypass approval: they submit via `executions.create`, are blocked on
+any approval problem, and re-authorization = attach a fresh matching approval + explicit resume
+(never auto-renew). At most one run per occurrence (unique ledger + idempotency key). Metrics come
+only from persisted measurements (unmeasured → null/"—"); monitoring rules never change run status;
+user retries are new runs for transient failures only. M7 makes no model call.
+Next: M8 (only when asked); P1 items in
 `docs/saas-architecture.md` remain before launch. Check `docs/implementation-roadmap.md` before assuming
 anything exists.
 
@@ -109,7 +118,8 @@ anything exists.
 | Compiler (M4) | stdlib + pandas runtime (bundled into packages), highlight.js (UI preview); PySpark is a generated-code target only, not an API dependency |
 | Intelligence (M4.1) | numpy/pandas (existing deps), no new dependency, no model call |
 | Execution (M6) | RQ 3.x worker, Docker CLI runner image `datapilot-runner:1` (no Docker SDK) |
-| Planned | Prometheus/Grafana (M7), PySpark (later), self-hosted packaging + SSO (M9) |
+| Operations (M7) | croniter (5-field cron), tzdata/zoneinfo, @xyflow/react (lineage graph), hand-rolled SVG charts; no external telemetry |
+| Planned | Prometheus/Grafana export (later), PySpark (later), self-hosted packaging + SSO (M9) |
 
 Add a dependency only when the current milestone needs it. Prefer the standard library or
 an existing dependency.
@@ -132,6 +142,7 @@ apps/api/app/
   compiler/          deterministic compiler: analysis (capabilities), core (packaging), render (quoting), targets/, runtime/ (M4)
   intelligence/      data intelligence: analysis, metadata, recommend, decisions (M4.1); service in services/intelligence.py
   execution/         sandbox (Docker/process runner), bundle verification, states, RQ queue, worker (M6)
+  operations/        scheduling, scheduler process, monitoring/alerts/rules, analytics, retry, lineage, quality, health (M7)
 apps/api/tests/      pytest; `tests/knowledge/` holds `fakes.py` (fake embedder, vector store, LLM) and a harness `conftest.py`; unit tests override dependencies, `integration` marker for real services
 apps/web/src/
   app/               routes (one folder per module), layout.tsx wraps AppShell

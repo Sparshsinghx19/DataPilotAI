@@ -574,14 +574,52 @@ Remaining production limitations:
 - The worker host is privileged, because it has Docker access.
 - Requirement extraction is deterministic but pattern-based. Unrecognized wording falls back
   to review (`not_parsed`).
-- There is no scheduling or monitoring yet (M7).
+- Scheduling and monitoring arrived in M7 (below).
 - The P1 launch items in `saas-architecture.md` remain open.
 
-## M7 — Monitoring and observability
+## M7 — Orchestration, observability, scheduling, lineage and operational intelligence
 
-Scope: Prometheus metrics (API latency, execution counts/durations, rows processed/rejected,
-LLM latency/failures), Grafana dashboards, data distribution snapshots and basic drift
-indicators, execution dashboard in UI.
+### M7 status (2026-12-04): implemented and verified; awaiting the user's review (not released)
+
+The design is in `docs/operations.md`.
+
+- **Operations Center** (`/operations`): overview, executions, schedules, lineage, quality and
+  alerts tabs; an alert bell in the shell; visibility-aware polling. It is linked from the
+  Pipeline Builder (schedule panel, run links, `?pipeline=&version=` deep link), from dataset
+  detail (lineage, runs) and from run details. `/monitoring` redirects to it.
+- **Scheduling (Mode A)**: once, interval, daily, weekly and 5-field cron in IANA time zones with
+  DST rules.
+  - A durable occurrence ledger, `SKIP LOCKED` row locks, claim leases and at most one run per
+    occurrence.
+  - Misfire handling (`skip`/`run_latest`) and overlap skip.
+  - Submission goes through the M6 execution service. Expiry, revocation, stale validation,
+    policy change, changed input or lost membership **blocks** the schedule; re-authorization
+    means attaching a fresh approval and then explicitly resuming.
+- **Mode B**: detection of newer candidate data only; nothing is re-bound.
+- **Measurements**: persisted row and duration columns, stage timings, output null counts.
+  Infrastructure retries now use exponential backoff with jitter (`next_attempt_at`). User
+  retries are new runs, offered only for transient failures, with the eligibility explained.
+- **Lineage**: a bounded graph built from real provenance (deleted inputs kept from bindings,
+  planned edges marked) and column lineage from allowlisted operations.
+- **Quality**: trends, rejection reasons, schema changes between runs and schema comparison, with
+  no inferred renames. Monitoring rules are kept separate from failure policies.
+- **Alerts**: in-app only, deduplicated by fingerprint, acknowledged and resolved by people or
+  resolved automatically when the condition clears.
+- **Analytics**: configured limits against measured usage (memory and CPU reported as not
+  measured) and tenant-safe component health.
+- Migration `0014`. No model calls. No new runtime services beyond the scheduler process.
+
+Verification:
+
+- 1101 backend tests pass, including 55 operations tests and the CORS preflights for the new
+  write endpoints. The Docker isolation suite (31 tests) was re-run.
+- 91 frontend tests pass.
+- Migration upgrade, downgrade and re-upgrade were checked on a backed-up development database.
+- A live run covered scenarios A-J (API, Docker worker and scheduler), and 35 headless-browser
+  checks passed. See `docs/operations.md` §10.
+
+Not in M7: Prometheus/Grafana export, external notifications, Mode B execution, and measured
+memory and CPU.
 
 ## M8 — Integration and deployment
 

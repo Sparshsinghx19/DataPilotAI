@@ -274,7 +274,11 @@ Email verification and password reset (with an `EmailSender` interface: console 
 
 ### P2: later
 
-Workspace invites and member management UI · OIDC (Google) and enterprise SSO · MFA (TOTP/WebAuthn) · billing and plans · audit log · OpenTelemetry (M7).
+Workspace invites and member management UI · OIDC (Google) and enterprise SSO · MFA (TOTP/WebAuthn) · billing and plans · audit log · OpenTelemetry and metrics export (M7 shipped in-app operational monitoring and alerts only, with no external telemetry).
+
+M7 adds a third process, the scheduler (`python -m app.operations.scheduler`), which needs
+PostgreSQL and Redis but no Docker socket. A deployment must run it, or schedules will not fire
+and alerts will not be evaluated. See `docs/operations.md`.
 
 ### M2.5 acceptance criteria
 

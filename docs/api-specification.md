@@ -302,11 +302,39 @@ Failure codes on runs: `approval_invalid`, `timeout`, `out_of_memory`, `sandbox_
 `DatasetResponse.source_execution_id` names the run whose output a dataset was saved from.
 Validation issues (M5) now carry `fingerprint` and `resolvable`.
 
+## 5e. Operations [Implemented M7]
+
+The details are in `docs/operations.md`. All operations endpoints are workspace-scoped and return
+404 across tenants. Reads need membership; writes need a writer role and pass the CSRF and Origin
+check.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| POST | `/schedules/preview` | Upcoming occurrences for a timing; `beyond_approval` per occurrence |
+| POST, GET | `/schedules` | Create from a valid approval (201); list (archived only when filtered) |
+| GET, PATCH | `/schedules/{id}` | Detail with upcoming runs; edit name, timing or misfire policy (new revision) |
+| POST | `/schedules/{id}/approval` | Attach a fresh matching approval (does not resume) |
+| POST | `/schedules/{id}/state` | `pause`, `resume` (re-checks the approval; 409 if invalid), `disable`, `archive` |
+| POST | `/schedules/{id}/run` | Run now: a manual occurrence with the same checks (202) |
+| GET | `/schedules/{id}/occurrences` | Occurrence history |
+| GET | `/alerts`, `/alerts/counts`, `/alerts/{id}` | Alerts (filter by `status`, including `unresolved`, plus severity, category, pipeline, schedule, execution) |
+| POST | `/alerts/{id}/acknowledge`, `/alerts/{id}/resolve` | Lifecycle; resolving requires `reason` |
+| GET, POST, PATCH, DELETE | `/monitoring-rules[/{id}]` | Rules: `rejection_rate`, `null_percentage`, `volume_change`, `empty_output`, `empty_input` |
+| GET | `/operations/overview`, `/activity`, `/pipeline-health`, `/performance`, `/health` | Analytics from persisted measurements (`start`/`end` range) |
+| GET | `/operations/executions` | History: `status[]`, `pipeline_id`, `dataset_id`, `schedule_id`, `trigger`, `q`, `sort`, `order`, `offset`, `limit` |
+| GET, POST | `/operations/executions/{id}/retry` | Retry eligibility and attempt chain; start a retry (202; optional `Idempotency-Key`) |
+| GET | `/operations/lineage`, `/operations/lineage/columns` | Bounded provenance graph; column lineage |
+| GET | `/operations/quality`, `/schema-changes`, `/schema-compare` | Quality trend; schema drift; comparison |
+| GET | `/operations/schedules/{id}/candidates` | Mode B: newer candidate datasets (detection only) |
+
+`ExecutionResponse` gains `trigger` (`manual`/`scheduled`/`retry`), `schedule_id`,
+`occurrence_id`, `retry_of_execution_id` and `next_attempt_at`.
+
 ## 6. Future modules [Planned]
 
 | Module | Milestone | Indicative endpoints |
 |--------|-----------|----------------------|
-| Monitoring | M7 | `GET /metrics` (Prometheus, internal), `GET /monitoring/executions/summary`, `GET /monitoring/datasets/{id}/drift` |
+| Metrics export | later | `GET /metrics` (Prometheus, internal) |
 
 ### Failure policies and planning metrics (M4.1 refinement)
 

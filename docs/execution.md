@@ -284,8 +284,19 @@ cd apps/api
 uv run alembic upgrade head                # 0013 adds execution tables
 uv run uvicorn app.main:create_app --factory --reload
 uv run python -m app.execution.worker      # second terminal; --burst drains the queue and exits
+uv run python -m app.operations.scheduler  # third terminal (M7): schedules, alerts, retention
 cd ../web && npm run dev
 ```
+
+Since M7 the worker also:
+
+* records stage timings (`metrics.timings`), output null counts and the persisted
+  `input_rows`/`output_rows`/`rejected_rows`/`duration_ms` columns;
+* re-queues transient infrastructure failures with exponential backoff and jitter
+  (`next_attempt_at`, `EXECUTION_RETRY_BASE_SECONDS`, `EXECUTION_RETRY_MAX_DELAY_SECONDS`);
+* writes a heartbeat used by the Operations Center health view.
+
+Scheduling, retries and alerts are documented in `docs/operations.md`.
 
 The worker uses RQ's `SimpleWorker` with a timer-based death penalty, so it runs on Windows
 without `fork`. A maintenance thread handles recovery, deferred dispatch, orphaned-container
