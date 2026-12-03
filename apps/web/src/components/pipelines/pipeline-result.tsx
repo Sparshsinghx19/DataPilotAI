@@ -16,6 +16,7 @@ import {
 
 import { ClarificationForm } from "@/components/pipelines/clarification-form";
 import { CodeWorkspace } from "@/components/pipelines/code-workspace";
+import { ExecutionWorkspace } from "@/components/pipelines/execution-workspace";
 import { FailurePolicySection } from "@/components/pipelines/failure-policy";
 import { ValidationWorkspace } from "@/components/pipelines/validation-workspace";
 import { policyInfo } from "@/lib/quality";
@@ -355,6 +356,7 @@ export function PipelineResult({
   const [tab, setTab] = useState<"workflow" | "json">("workflow");
   const [instruction, setInstruction] = useState("");
   const [revising, setRevising] = useState(false);
+  const [validationKey, setValidationKey] = useState(0);
   const [reviseError, setReviseError] = useState<unknown>(null);
   const seconds = usePlanningTimer(revising);
   const spec = version.status === "valid" ? (version.spec as unknown as PipelineSpec | null) : null;
@@ -402,8 +404,8 @@ export function PipelineResult({
             {version.status === "valid" ? (
               <span className="block text-xs">
                 Checked: allowlisted operations, columns at every step, types, destination and that
-                citations point at the sources provided. Not checked: whether the plan fully complies
-                with the cited policies (policy validation arrives in M5).
+                citations point at the sources provided. Requirement and policy
+                compliance is checked by Validation &amp; readiness below.
               </span>
             ) : null}
             {version.requires_review ? (
@@ -538,6 +540,18 @@ export function PipelineResult({
             setInstruction(text);
             document.getElementById("revise-instruction")?.focus();
           }}
+          onValidated={() => setValidationKey((k) => k + 1)}
+        />
+      ) : null}
+
+      {version.status === "valid" && spec ? (
+        <ExecutionWorkspace
+          key={`execution-${version.pipeline_id}-${version.version}`}
+          pipelineId={version.pipeline_id}
+          version={version.version}
+          plannedDatasetId={spec.source.type === "csv" ? spec.source.dataset_id : null}
+          failurePolicy={version.failure_policy ?? null}
+          refreshKey={validationKey}
         />
       ) : null}
 

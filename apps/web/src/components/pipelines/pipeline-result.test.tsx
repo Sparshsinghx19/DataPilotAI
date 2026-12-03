@@ -219,7 +219,7 @@ describe("PipelineResult", () => {
     );
     expect(screen.getByText("Review required")).toBeTruthy();
     expect(screen.getByRole("note").textContent).toMatch(/in version 1\. It must be reviewed before approval/);
-    expect(screen.getByText(/Not checked: whether the plan fully complies/)).toBeTruthy();
+    expect(screen.getByText(/compliance is checked by Validation & readiness below/)).toBeTruthy();
     expect(screen.getByText(/No blocking errors; human review required/)).toBeTruthy();
   });
 

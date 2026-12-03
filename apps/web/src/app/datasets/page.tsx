@@ -37,6 +37,10 @@ export default function DatasetsPage() {
         if (mounted) {
           setDatasets(response.items);
           setHasLoaded(true);
+          // Deep link from an execution's "Saved as dataset" (M6): /datasets?dataset=<id>
+          const wanted = new URLSearchParams(window.location.search).get("dataset");
+          const match = wanted ? response.items.find((d) => d.id === wanted) : undefined;
+          if (match) setSelectedDataset(match);
         }
       } catch (err) {
         if (!controller.signal.aborted && mounted) {
@@ -74,7 +78,7 @@ export default function DatasetsPage() {
         description="Ingest and profile structured tabular datasets, inspect schema inferences, and validate data quality."
         meta={
           <Badge variant="outline" className="text-xs">
-            Milestone 1
+            Available
           </Badge>
         }
       />

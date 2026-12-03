@@ -132,6 +132,11 @@ export function DatasetDetail({ dataset, onBack }: DatasetDetailProps) {
               <span className="font-medium text-foreground truncate block">
                 {dataset.original_filename}
               </span>
+              {dataset.source_execution_id ? (
+                <span className="text-muted-foreground block truncate" title={dataset.source_execution_id}>
+                  Output of pipeline execution {dataset.source_execution_id.slice(0, 8)}
+                </span>
+              ) : null}
             </div>
             <div>
               <span className="text-muted-foreground block mb-0.5">Dimensions</span>

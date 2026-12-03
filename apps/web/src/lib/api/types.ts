@@ -45,6 +45,8 @@ export interface Dataset {
   checksum_sha256: string;
   row_count: number | null;
   column_count: number | null;
+  /** M6: the pipeline execution this dataset was saved from (null for uploads). */
+  source_execution_id?: string | null;
   created_at: string;
   updated_at: string;
 }
