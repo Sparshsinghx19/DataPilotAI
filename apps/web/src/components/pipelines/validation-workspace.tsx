@@ -190,7 +190,10 @@ export function ValidationWorkspace({
         {error ? <ValidationErrors error={error} fallback="Validation failed to run." /> : null}
         {loading ? <p className="text-muted-foreground text-sm">Loading…</p> : null}
         {!loading && !data && !running ? (
-          <p className="text-muted-foreground text-sm">This version has not been validated yet.</p>
+          <p className="text-muted-foreground text-sm">
+            Advanced validation has not been run for this version. Passing the structural checks does not mean the
+            plan meets your requirements or policies, and it is not ready for approval until validated.
+          </p>
         ) : null}
         {running ? (
           <p role="status" className="text-muted-foreground text-sm">
@@ -257,7 +260,30 @@ export function ValidationWorkspace({
             </section>
 
             <section className="space-y-2">
-              <h3 className="text-sm font-medium">Synthetic tests and targets</h3>
+              <h3 className="text-sm font-medium">Target compatibility</h3>
+              <ul className="divide-y rounded-md border text-xs" aria-label="Target compatibility">
+                {Object.entries(report.targets).map(([target, t]) => (
+                  <li key={target} className="space-y-1 p-2">
+                    <span className="flex items-center gap-2">
+                      {t.compatible ? (
+                        <CheckCircle2 className="size-3.5 text-emerald-600" aria-hidden />
+                      ) : (
+                        <XCircle className="text-destructive size-3.5" aria-hidden />
+                      )}
+                      <span className="font-medium">{target}</span>
+                      <span>{t.compatible ? "can compile" : "cannot compile this plan"}</span>
+                    </span>
+                    {t.problems.length ? (
+                      <ul className="text-muted-foreground list-disc pl-6">
+                        {[...new Set(t.problems)].map((p) => (
+                          <li key={p}>{p}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+              <h3 className="text-sm font-medium">Synthetic tests</h3>
               <ul className="divide-y rounded-md border text-xs">
                 {report.synthetic.runs.map((r) => (
                   <li key={r.target} className="flex flex-wrap items-center justify-between gap-2 p-2">

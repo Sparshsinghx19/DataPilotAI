@@ -82,7 +82,7 @@ describe("ValidationWorkspace", () => {
     api.getValidation.mockResolvedValue(null);
     api.validateVersion.mockResolvedValue(response());
     render(<ValidationWorkspace pipelineId="p-1" version={1} />);
-    await screen.findByText(/has not been validated yet/);
+    await screen.findByText(/has not been run for this version/);
     await userEvent.click(screen.getByRole("button", { name: /^Validate$/ }));
     expect(api.validateVersion).toHaveBeenCalledWith("p-1", 1, false);
     expect(await screen.findByText("Validation failed")).toBeTruthy();

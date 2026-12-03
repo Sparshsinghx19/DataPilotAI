@@ -135,7 +135,34 @@ function Findings({ findings }: { findings: Finding[] }) {
   );
 }
 
-function Workflow({ spec, citedSteps }: { spec: PipelineSpec; citedSteps: Map<string, string[]> }) {
+export type StepPolicyBadge = { sourceId: string; requirements: string[] };
+
+/**
+ * Groups policy citations by the step they apply to, one badge per policy source. Several
+ * requirements from the same source (P1 cited by three constraints) collapse into one badge whose
+ * title lists every requirement, so nothing is lost and React keys (the source id) stay unique.
+ * The full per-requirement list is still rendered under "Policy citations".
+ */
+export function citationsByStep(
+  citations: PipelineVersion["policy_citations"],
+): Map<string, StepPolicyBadge[]> {
+  const byStep = new Map<string, StepPolicyBadge[]>();
+  for (const c of citations) {
+    for (const stepId of new Set(c.applied_in_steps)) {
+      const badges = byStep.get(stepId) ?? [];
+      const badge = badges.find((b) => b.sourceId === c.source_id);
+      if (badge) {
+        if (!badge.requirements.includes(c.requirement)) badge.requirements.push(c.requirement);
+      } else {
+        badges.push({ sourceId: c.source_id, requirements: [c.requirement] });
+      }
+      byStep.set(stepId, badges);
+    }
+  }
+  return byStep;
+}
+
+function Workflow({ spec, citedSteps }: { spec: PipelineSpec; citedSteps: Map<string, StepPolicyBadge[]> }) {
   return (
     <ol className="space-y-0">
       <li className="flex gap-3">
@@ -167,9 +194,10 @@ function Workflow({ spec, citedSteps }: { spec: PipelineSpec; citedSteps: Map<st
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm font-medium">{OP_LABELS[step.op] ?? step.op}</p>
               <code className="text-muted-foreground text-[11px]">{step.id}</code>
-              {(citedSteps.get(step.id) ?? []).map((sid) => (
-                <Badge key={sid} variant="outline" className="text-[10px]">
-                  <BookOpen className="size-3" aria-hidden /> Policy {sid}
+              {(citedSteps.get(step.id) ?? []).map((b) => (
+                <Badge key={b.sourceId} variant="outline" className="text-[10px]" title={b.requirements.join(" · ")}>
+                  <BookOpen className="size-3" aria-hidden /> Policy {b.sourceId}
+                  {b.requirements.length > 1 ? ` ×${b.requirements.length}` : ""}
                 </Badge>
               ))}
             </div>
@@ -330,12 +358,7 @@ export function PipelineResult({
   const [reviseError, setReviseError] = useState<unknown>(null);
   const seconds = usePlanningTimer(revising);
   const spec = version.status === "valid" ? (version.spec as unknown as PipelineSpec | null) : null;
-  const citedSteps = new Map<string, string[]>();
-  for (const c of version.policy_citations) {
-    for (const stepId of c.applied_in_steps) {
-      citedSteps.set(stepId, [...(citedSteps.get(stepId) ?? []), c.source_id]);
-    }
-  }
+  const citedSteps = citationsByStep(version.policy_citations);
   const errors = version.findings.filter((f) => f.severity === "error");
 
   async function revise(event: React.FormEvent<HTMLFormElement>) {
@@ -547,7 +570,7 @@ export function PipelineResult({
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Validation</CardTitle>
+            <CardTitle className="text-base">Structural checks (planning)</CardTitle>
             <CardDescription>
               {version.status === "clarification_required" || version.status === "unsupported"
                 ? "No plan to validate yet."
@@ -555,7 +578,10 @@ export function PipelineResult({
                   ? `${errors.length} blocking error(s).`
                   : version.requires_review
                     ? "No blocking errors; human review required (see warnings)."
-                    : "Deterministic checks passed."}
+                    : "Schema, operation and allowlist checks passed."}{" "}
+              {version.status === "valid"
+                ? "This proves structure only — requirement coverage, policy compliance and readiness are decided by Validation & readiness."
+                : ""}
             </CardDescription>
           </CardHeader>
           <CardContent>

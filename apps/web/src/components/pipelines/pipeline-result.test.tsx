@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { describeStep, PipelineResult } from "@/components/pipelines/pipeline-result";
+import { citationsByStep, describeStep, PipelineResult } from "@/components/pipelines/pipeline-result";
 import type { ClarificationQuestion, PipelineVersion } from "@/lib/api/pipelines";
 
 const api = vi.hoisted(() => ({ revisePipeline: vi.fn() }));
@@ -100,6 +100,38 @@ describe("PipelineResult", () => {
     expect(screen.getByText("Order Standard")).toBeTruthy();
     expect(screen.getByText("1,298 in / 432 out")).toBeTruthy();
     expect(screen.getByText("Output written as a workspace dataset.")).toBeTruthy();
+  });
+
+  it("shows one badge per policy source per step and keeps every citation (no duplicate keys)", () => {
+    const cite = (requirement: string, steps: string[]) => ({
+      source_id: "P1", origin: "provided" as const, document_id: null, document_name: "Sales Data Governance Policy",
+      chunk_id: null, page_number: null, section: null, excerpt: "1. ... 6. ...", requirement, applied_in_steps: steps,
+    });
+    const citations = [
+      cite("Amounts must not be null.", ["amount_range"]),
+      cite("Amount must be between 0 and 100000.", ["amount_range"]),
+      cite("Invalid records must be rejected without failing.", ["amount_range", "dedupe", "dedupe"]),
+    ];
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(
+      <PipelineResult
+        version={version({ spec: SPEC, spec_hash: "a".repeat(64), policy_citations: citations })}
+        versions={[version({})]}
+        latestVersion={1}
+        onSelectVersion={noop}
+        onRevised={noop}
+      />,
+    );
+    const duplicateKeys = errors.mock.calls.filter((c) => String(c[0]).includes("same key"));
+    errors.mockRestore();
+    expect(duplicateKeys).toEqual([]);
+    const badge = screen.getByText(/Policy P1 ×3/);
+    expect(badge.getAttribute("title")).toContain("Amount must be between 0 and 100000.");
+    expect(screen.getByText(/^Policy P1$/)).toBeTruthy(); // dedupe step: one requirement, cited twice
+    for (const c of citations) expect(screen.getByText(c.requirement)).toBeTruthy();
+    const grouped = citationsByStep(citations);
+    expect(grouped.get("amount_range")).toEqual([{ sourceId: "P1", requirements: citations.map((c) => c.requirement) }]);
+    expect(grouped.get("dedupe")?.[0].requirements).toEqual(["Invalid records must be rejected without failing."]);
   });
 
   it("shows findings and never presents an invalid draft as a workflow", () => {

@@ -194,6 +194,14 @@ def _directives(planning: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _accepted_ids(planning: dict[str, Any]) -> set[str]:
+    """Ids of accepted decision steps; the trace stores ids (older traces: step documents)."""
+    return {
+        str(s.get("id")) if isinstance(s, dict) else str(s)
+        for s in _directives(planning)["accepted_steps"]
+    }
+
+
 def _conflicts_within(items: list[Constraint], issues: list[Issue]) -> None:
     by_col: dict[tuple[str, str], set[str]] = {}
     for c in items:
@@ -253,7 +261,7 @@ def _traced(step_id: str, op: str, items: list[CoverageItem], data: ValidationIn
         return True
     if any(step_id in r.applied_in_steps for r in data.spec.policy_references):
         return True
-    accepted = {str(s.get("id")) for s in _directives(data.planning)["accepted_steps"]}
+    accepted = _accepted_ids(data.planning)
     if step_id in accepted:
         return True
     return any(
@@ -287,11 +295,35 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
             )
     plan = coverage.Plan(spec, analysis)
 
-    # Requirements and decisions.
+    # Requirements and decisions. Preservation rules are checked last: they need to know which
+    # changes and row removals the other requirements, decisions and policies authorize.
     req_constraints, req_issues = requirement_constraints(data)
     issues += req_issues
-    req_items = [coverage.check(c, plan) for c in req_constraints]
-    directives = Directives(**_directives(data.planning))
+    pol_constraints = policy_constraints(data)
+    req_items = [coverage.check(c, plan) for c in req_constraints if c.kind not in _PRESERVE]
+    pol_items = [coverage.check(c, plan) for c in pol_constraints if c.kind not in _PRESERVE]
+    _authorize(plan, req_items + pol_items, data)
+    req_items += [coverage.check(c, plan) for c in req_constraints if c.kind in _PRESERVE]
+    pol_items += [coverage.check(c, plan) for c in pol_constraints if c.kind in _PRESERVE]
+    raw = _directives(data.planning)
+    by_id = {step.id: step for step in spec.steps}
+    accepted_docs: list[dict[str, Any]] = []
+    for item in raw["accepted_steps"]:
+        if isinstance(item, dict):
+            accepted_docs.append(item)
+        elif str(item) in by_id:
+            accepted_docs.append(by_id[str(item)].model_dump(mode="json"))
+        else:
+            issues.append(
+                Issue(
+                    layer="requirements",
+                    severity="blocking",
+                    code="decision_not_represented",
+                    message=f"Accepted decision '{item}' is missing from the plan.",
+                    path=str(item),
+                )
+            )
+    directives = Directives(**{**raw, "accepted_steps": accepted_docs})
     for f in decisions.verify(spec, data.snapshot, directives):
         if f.severity == "error":
             issues.append(
@@ -341,7 +373,6 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
             )
 
     # Policies.
-    pol_items = [coverage.check(c, plan) for c in policy_constraints(data)]
     for item in pol_items:
         c = item.constraint
         label = f"{c.source_ref} ({c.modality})"
@@ -380,6 +411,18 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
                     evidence={"text": c.text},
                 )
             )
+        elif item.status == "partially_satisfied":
+            issues.append(
+                Issue(
+                    layer="policy",
+                    severity="review" if c.modality == "mandatory" else "warning",
+                    code=item.code or "policy_partially_satisfied",
+                    message=f"{label}: {item.message}",
+                    path=c.id,
+                    suggestion=item.suggestion,
+                    evidence={"text": c.text},
+                )
+            )
         elif item.status in {"not_verifiable", "ambiguous", "unsupported"}:
             issues.append(
                 Issue(
@@ -391,7 +434,7 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
                     evidence={"text": c.text},
                 )
             )
-    for c in policy_constraints(data):
+    for c in pol_constraints:
         if c.kind == "prohibited_column":
             for r in req_items:
                 if r.constraint.kind == "keep_column" and r.constraint.columns == c.columns:
@@ -430,6 +473,14 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
     # Semantics and traceability.
     issues += semantic.analyse(spec, analysis)
     all_items = req_items + pol_items
+    issues += _inferred_scope(all_items)
+    issues += _untraced_value_changes(plan, all_items)
+    flagged_rows = {
+        sid
+        for i in all_items
+        if i.status == "violated" and i.constraint.kind == "preserve_rows"
+        for sid in i.evidence
+    }
     for ctx in analysis.steps:
         if isinstance(ctx.step, SelectColumnsStep):
             dropped = set(ctx.before) - set(ctx.after)
@@ -448,6 +499,8 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
                 or not dropped - explained
             ):
                 continue
+        if ctx.step.id in flagged_rows:
+            continue  # already reported as an unauthorized row rejection
         if ctx.step.op in _DESTRUCTIVE and not _traced(ctx.step.id, ctx.step.op, all_items, data):
             what = (
                 "removes columns"
@@ -470,7 +523,9 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
     targets: dict[str, list[str]] = {}
     for t in TARGETS:
         caps = analyze(spec, t)
-        targets[t] = [i.message for i in caps.issues if i.severity == "error"]
+        targets[t] = list(
+            dict.fromkeys(f"{i.path}: {i.message}" for i in caps.issues if i.severity == "error")
+        )
     runs = list(prepared.runs) + ([sql_run] if sql_run else [])
     for run in runs:
         if run.status == "failed":
@@ -488,12 +543,16 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
             )
     executed_ok = [r.target for r in runs if r.status == "passed"]
     if targets["pandas"] and targets["sql"]:
+        reasons = list(dict.fromkeys(targets["pandas"] + targets["sql"]))
         issues.append(
             Issue(
                 layer="targets",
                 severity="blocking",
                 code="no_executable_target",
-                message="Neither executable target (pandas, sql) can compile this plan.",
+                message="Neither executable target (pandas, sql) can compile this plan: "
+                + " ".join(reasons)[:500],
+                suggestion="Remove or change the unsupported operation; the compiler never "
+                "approximates it.",
             )
         )
 
@@ -575,6 +634,98 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
         },
         "limitations": LIMITATIONS,
     }
+
+
+_PRESERVE = {"preserve_values", "preserve_rows"}
+_KIND_OPS = {
+    "cast": "cast_types",
+    "fill_missing": "handle_missing",
+    "not_null": "validate_not_null",
+    "range": "validate_range",
+    "allowed_values": "validate_allowed_values",
+    "unique": "validate_unique",
+    "dedupe": "remove_duplicates",
+    "filter": "filter_rows",
+}
+
+
+def _authorize(plan: coverage.Plan, items: list[CoverageItem], data: ValidationInput) -> None:
+    """Record which value changes and row removals are backed by a requirement, decision or
+    policy rule the plan satisfies (fully or partly), by accepted decisions, or by steps built
+    from the user's clarification answers. A model citation alone authorizes nothing."""
+    for item in items:
+        if item.status not in {"satisfied", "partially_satisfied"}:
+            continue
+        c = item.constraint
+        op = _KIND_OPS.get(c.kind)
+        if op is None:
+            continue
+        for col in c.columns:
+            plan.authorized.add((op, col))
+            if c.kind in {"range", "filter", "allowed_values"}:
+                # Comparing or validating a text column needs its conversion first.
+                plan.authorized.add(("cast_types", col))
+        for sid in item.evidence:
+            plan.traced.setdefault(sid, set()).update(c.columns or {"*"})
+    accepted = _accepted_ids(data.planning)
+    inputs = [n for n, _ in plan.analysis.input_columns]
+    for ctx in plan.analysis.steps:
+        sid = ctx.step.id
+        if sid in accepted or sid.startswith(("clarified_", "decided_")):
+            plan.traced.setdefault(sid, set()).add("*")
+            cols = coverage._step_columns(ctx.step)
+            for col in inputs:
+                if plan.alias(col, ctx.index) in cols:
+                    plan.authorized.add((ctx.step.op, col))
+
+
+def _inferred_scope(items: list[CoverageItem]) -> list[Issue]:
+    """Preservation rules whose columns were inferred from names: a person confirms the scope,
+    so such a rule is never certified on inference alone."""
+    seen: dict[tuple[str, str], list[str]] = {}
+    for i in items:
+        c = i.constraint
+        if c.kind == "preserve_values" and c.ambiguity and c.columns:
+            seen.setdefault((c.source_ref or c.source, c.text), []).extend(c.columns)
+    return [
+        Issue(
+            layer="policy" if ref.startswith(("P", "S")) else "requirements",
+            severity="review",
+            code="preservation_scope_inferred",
+            message=f'"{text[:160]}" names no columns; {", ".join(cols)} were treated as the '
+            "values to preserve because of their names. Confirm the scope.",
+            path=ref,
+            evidence={"columns": cols},
+        )
+        for (ref, text), cols in seen.items()
+    ]
+
+
+def _untraced_value_changes(plan: coverage.Plan, items: list[CoverageItem]) -> list[Issue]:
+    """Type conversions and fills nobody asked for. Consequential (values, precision and
+    nullability can change), so they need review even without a preservation rule; columns
+    with a preservation rule are reported by that rule instead."""
+    preserved = {
+        col for i in items if i.constraint.kind == "preserve_values" for col in i.constraint.columns
+    }
+    issues: list[Issue] = []
+    for col, _ in plan.analysis.input_columns:
+        if col in preserved:
+            continue
+        for sid, op, why in coverage.value_changes(plan, col):
+            if (op, col) in plan.authorized:
+                continue
+            issues.append(
+                Issue(
+                    layer="semantic",
+                    severity="review",
+                    code="untraced_value_change",
+                    path=f"steps.{sid}",
+                    message=f"{sid} {why}, but no requirement, decision or policy asks for it.",
+                    suggestion=f"Confirm or remove the change to {col} in {sid}.",
+                )
+            )
+    return issues
 
 
 def _opposed(req: Constraint, pol: Constraint) -> bool:

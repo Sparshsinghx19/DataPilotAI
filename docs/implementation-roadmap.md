@@ -11,7 +11,7 @@ change that moves a milestone.
 | M2.5 SaaS Foundation (auth, workspaces, isolation, quotas) | **Done** — A/B (auth, workspaces, isolation) and C (rate limits, quotas, AI metering, object storage) implemented and verified. P1 items remain before public launch | M2 |
 | M3 Autonomous pipeline planning | **Done** — planner, spec, validation, versions, UI; amended with schema-only sources, policy notes and context disclosure (privacy-first planning); release-readiness gate passed (revision integrity, privacy, exact disclosure, M4 hand-off, real-browser walkthrough); M3.1 clarification-first planning and inference reliability (16/16 eval with qwen3.5:4b) | M1, M2, **M2.5** |
 | M4 Code generation | **Done** — deterministic compiler 1.1.0 (pandas and PostgreSQL execution-tested, PySpark compile-only, YAML round-trip), artifacts/packages API with review restrictions, code workspace UI | M3 |
-| M5 Pipeline validation | Not started | M3, M4 |
+| M5 Pipeline validation | **Done** — deterministic validation, policy compliance, synthetic tests, readiness gate; refinement (validator 1.1.0): value/record preservation, authorization of model steps, recommendations for mixed requirements (`docs/validation.md` §8) | M3, M4 |
 | M6 Pipeline execution | Not started | M5 |
 | M7 Monitoring and observability | Not started | M6 |
 | M8 Integration and deployment | Not started | M1–M7 |

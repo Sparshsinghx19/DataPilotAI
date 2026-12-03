@@ -76,6 +76,48 @@ _MUST_PRESENT = re.compile(
     r"not\s+(?:be\s+)?(?:null|empty|missing|blank))\b",
     re.I,
 )
+# "A, B and C must not contain null values" / "must contain no missing values".
+_NO_NULLS = re.compile(
+    r"(?P<w>[^.;]{0,160}?)\b(?:must|should|shall|may|can)\s+(?:not\s+(?:contain|have|include)\s+"
+    r"(?:any\s+)?|contain\s+no\s+|never\s+(?:contain|be)\s+(?:any\s+)?)"
+    r"(?:null|missing|empty|blank)\b",
+    re.I,
+)
+# "Quantity must be greater than or equal to zero" / "Price must be greater than 0".
+_CMP_MUST = re.compile(
+    rf"(?P<w>[^.;]{{0,160}}?)\b(?:must|should|shall)\s+(?:always\s+)?be\s+(?P<op>greater\s+than\s+or\s+"
+    rf"equal\s+to|greater\s+than|more\s+than|less\s+than\s+or\s+equal\s+to|less\s+than)\s+"
+    rf"(?P<v>{_NUM}|zero)\b(?!\s*%)",
+    re.I,
+)
+# "A, B and C must be retained in the final dataset" (column presence) and "financial values
+# must be preserved without unauthorized modification" (value preservation).
+_RETAIN = re.compile(
+    r"(?P<w>[^.;]{0,160}?)\b(?:must|shall|should|has\s+to|have\s+to|needs?\s+to)\s+(?:always\s+)?"
+    r"(?:be\s+|remain\s+)?(?P<verb>retained|kept|preserved|included|present|unchanged|unmodified|"
+    r"intact)\b(?P<rest>[^.;]{0,80})",
+    re.I,
+)
+_PRESERVE_VERB = re.compile(
+    r"\b(?:preserve|retain|keep|maintain|protect)\s+(?:all\s+|the\s+|every\s+|any\s+)?(?P<w>[^.;]{0,120})",
+    re.I,
+)
+_VALUE_WORDS = re.compile(r"\b(?:values?|amounts?|figures?|prices?|numbers?|precision)\b", re.I)
+_ROW_NOUNS = re.compile(r"\b(?:records?|rows?|entries|transactions?)\b", re.I)
+_FINANCIAL = re.compile(
+    r"\b(?:financial|monetary|currency|money|price|pricing|revenue|cost)\b", re.I
+)
+# Name parts of numeric columns that hold money (inference, reported as such).
+_FINANCIAL_NAME = re.compile(
+    r"amount|price|cost|revenue|discount|tax|fee|total|margin|profit|payment|balance|salary|"
+    r"income|spend|charge|refund|subtotal|value|sales$|gross|net",
+    re.I,
+)
+_NO_FAIL = re.compile(
+    r"\bwithout\s+(?:failing|stopping|aborting|halting|blocking)\b|\bcontinue\b|"
+    r"\b(?:must|should|shall)\s+not\s+(?:fail|stop|abort|halt)\b",
+    re.I,
+)
 _NEG_MUST = re.compile(
     r"(?P<w>[^.;]{0,80}?)\b(?:must|should|shall|can|may|are|is)\s+(?:never|not)\s+be\s+negative"
     r"|(?P<w3>[^.;]{0,80}?)\b(?:must|should|shall)\s+be\s+(?:non-?negative|zero\s+or\s+(?:more|greater))",
@@ -265,13 +307,15 @@ def _cut_back(window: str | None) -> str:
 
 
 def mentions(window: str, names: Sequence[str]) -> list[tuple[int, str]]:
-    """Column names in text: case-insensitive whole words, plural s/es allowed, underscores
+    """Column names in text: case-insensitive whole words, plural s/es/ies allowed, underscores
     matching spaces ("order date" -> order_date)."""
     hits: list[tuple[int, str]] = []
     taken: list[tuple[int, int]] = []
     lowered = window.lower()
     for name in sorted(names, key=len, reverse=True):
         pattern = re.escape(name.lower()).replace("_", "[_ ]")
+        if re.search(r"[^aeiou]y$", name.lower()):  # quantity -> quantities, salary -> salaries
+            pattern = f"{pattern[:-1]}(?:y|ies)"
         for m in re.finditer(rf"(?<![A-Za-z0-9_]){pattern}(?:e?s)?(?![A-Za-z0-9_])", lowered):
             if any(a <= m.start() < b for a, b in taken):
                 continue
@@ -336,6 +380,50 @@ class Extractor:
 
     def before(self, window: str | None) -> list[str]:
         return self.cols(_cut_back(window))
+
+    def subject(self, window: str | None) -> list[str]:
+        """The columns a modal statement is about: "A, B and C must ..." -> [A, B, C]. Only the
+        clause after a previous rule in the same window counts, and a list is followed back only
+        while its items are bare column names ("Trim names, ID must ..." -> [ID])."""
+        if not window:
+            return []
+        text = window.split(";")[-1]
+        modals = list(re.finditer(r"\b(?:must|should|shall|cannot|can't|never)\b", text, re.I))
+        if modals:
+            text = text[modals[-1].end() :]
+            parts = re.split(r"\band\b", text, flags=re.I)
+            text = parts[-1] if len(parts) > 1 else ""
+        text = re.sub(r"^\s*\d{1,3}[.)]\s*", "", text)
+        parts = re.split(r",|\b(?:and|or)\b", text, flags=re.I)
+        found: list[str] = []
+        for index, part in enumerate(reversed(parts)):
+            cols = self.cols(part)
+            residue = part
+            for name in cols:
+                pattern = re.escape(name).replace("_", "[_ ]")
+                residue = re.sub(rf"(?i){pattern}(?:e?s)?", " ", residue)
+            residue = re.sub(
+                r"(?i)\b(?:the|both|all|of|columns?|fields?|values?|either|each|in)\b|[^A-Za-z]",
+                "",
+                residue,
+            )
+            if index == 0:
+                found = cols + found
+                if not cols:
+                    break
+                continue
+            if residue or not cols:
+                break
+            found = cols + found
+        return found
+
+    def financial_columns(self) -> list[str]:
+        """Numeric columns whose names suggest money (an inference from names)."""
+        return [
+            n
+            for n, t in self.types.items()
+            if t in {"integer", "decimal", "float"} and _FINANCIAL_NAME.search(n.replace("_", " "))
+        ]
 
     def modality(self, sentence: str) -> Modality:
         if not self.policy:
@@ -409,16 +497,24 @@ class Extractor:
         self._columns(s)
         self._filters(s)
         self._failure(s)
+        self._preserve(s)
 
     def _casts(self, s: str) -> None:
+        unnamed: list[tuple[str, str | None]] = []
+        named: set[str] = set()
         for m in _CAST.finditer(s):
             cols = self.cols(_cut(m.group("w"))) or self.before(m.group("w"))
             target = _TYPES[m.group("t").lower()]
             on_error = "reject_row" if _CAST_FAIL.search(s) else None
             if cols:
+                named.add(target)
                 for c in cols:
                     self.add("cast", s, [c], type=target, on_error=on_error)
             else:
+                unnamed.append((target, on_error))
+        for target, on_error in unnamed:
+            # "Cast to date (Convert Sale_Date to a date)": the same sentence names the column.
+            if target not in named:
                 self.add("cast", s, [], type=target, on_error=on_error, ambiguity="no column named")
 
     def _nulls(self, s: str) -> None:
@@ -427,7 +523,10 @@ class Extractor:
             for c in self.after(m.group("w")):
                 self.add("not_null", s, [c], action=verb)
         for m in _MUST_PRESENT.finditer(s):
-            for c in self.before(m.group("w")):
+            for c in self.subject(m.group("w")) or self.before(m.group("w")):
+                self.add("not_null", s, [c], action="reject")
+        for m in _NO_NULLS.finditer(s):
+            for c in self.subject(m.group("w")):
                 self.add("not_null", s, [c], action="reject")
 
     def _ranges(self, s: str) -> None:
@@ -447,6 +546,21 @@ class Extractor:
         for m in _POSITIVE.finditer(s):
             for c in self.before(m.group("w")):
                 self.add("range", s, [c], min=0, max=None, inclusive=False, mode="validate")
+        for m in _CMP_MUST.finditer(s):
+            value = 0 if m.group("v").lower() == "zero" else _num(m.group("v"))
+            op = re.sub(r"\s+", " ", m.group("op").lower())
+            lower = op.startswith(("greater", "more"))
+            inclusive = "equal" in op
+            for c in self.subject(m.group("w")):
+                self.add(
+                    "range",
+                    s,
+                    [c],
+                    min=value if lower else None,
+                    max=None if lower else value,
+                    inclusive=inclusive,
+                    mode="validate",
+                )
         mode = "filter" if re.search(r"\b(?:keep|only|filter)\b", s, re.I) else "validate"
         for m in _BETWEEN.finditer(s):
             cols = self.before(m.group("w"))
@@ -529,6 +643,52 @@ class Extractor:
             if len(cols) >= 2 and not re.search(r"\brows?\b|\brecords?\b|\bwhere\b", window, re.I):
                 self.add("output_columns", s, cols)
 
+    def _preserve(self, s: str) -> None:
+        """Retention and preservation statements: column presence, unmodified values, records."""
+        for m in _RETAIN.finditer(s):
+            window, rest = m.group("w"), m.group("rest")
+            if _VALUE_WORDS.search(window) or m.group("verb").lower() in {
+                "unchanged",
+                "unmodified",
+                "intact",
+            }:
+                self._preserve_values(s, window)
+            elif _ROW_NOUNS.search(window):
+                self.add("preserve_rows", s, [], scope=_row_scope(s))
+            else:
+                for c in self.subject(window):
+                    if not re.search(r"\b(?:null|missing|empty|blank)\b", rest, re.I):
+                        self.add("keep_column", s, [c])
+        for m in _PRESERVE_VERB.finditer(s):
+            window = m.group("w")
+            if _ROW_NOUNS.search(window.split(" and ")[0]) or re.match(
+                r"\s*(?:valid\s+)?(?:records?|rows?|entries|transactions?)\b", window, re.I
+            ):
+                self.add("preserve_rows", s, [], scope=_row_scope(s))
+            if _VALUE_WORDS.search(window):
+                self._preserve_values(s, window)
+
+    def _preserve_values(self, s: str, window: str) -> None:
+        cols = self.cols(window)
+        if cols:
+            for c in cols:
+                self.add("preserve_values", s, [c])
+        elif _FINANCIAL.search(window):
+            inferred = self.financial_columns()
+            note = "columns inferred from their names (financial)"
+            if inferred:
+                for c in inferred:
+                    self.add("preserve_values", s, [c], ambiguity=note)
+            else:
+                self.add(
+                    "preserve_values",
+                    s,
+                    [],
+                    ambiguity="no column could be identified as financial",
+                )
+        else:
+            self.add("preserve_values", s, [], ambiguity="the values to preserve are not named")
+
     def _filters(self, s: str) -> None:
         if not _FILTER_LEAD.search(s):
             return
@@ -589,6 +749,15 @@ class Extractor:
             self.add("filter", s, [name], operator=op, value=value)
 
     def _failure(self, s: str) -> None:
+        if (
+            re.search(r"\b(?:invalid|bad|failing)\b[^.;]{0,40}\breject\w*|\breject\w*", s, re.I)
+            and _NO_FAIL.search(s)
+            and not _FAIL_PCT.search(s)
+        ):
+            self.add(
+                "failure_policy", s, [], mode="reject_and_continue", percent=None, no_fail=True
+            )
+            return
         if _STRICT.search(s):
             self.add("failure_policy", s, [], mode="strict", percent=None)
             return
@@ -611,6 +780,10 @@ class Extractor:
                 continue
             for c in self.cols(window) or self.before(m.group("b")):
                 self.add("prohibited_column", s, [c])
+
+
+def _row_scope(sentence: str) -> str:
+    return "valid" if re.search(r"\bvalid\b", sentence, re.I) else "all"
 
 
 def _clause(text: str, column: str) -> str:

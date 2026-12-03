@@ -362,9 +362,13 @@ async def planning_context(
         logger.warning("Data intelligence unavailable for planning", extra={"code": exc.code})
         return None, False, {"available": False, "reason": exc.code}
     rset = build_set(report, requirement, objective, target)
-    ask = (objective is not None or detect_objective(requirement) is not None) and objective_only(
-        requirement, snapshot, rset.target_column
-    )
+    # Ask recommendations for an objective-only request, and whenever the request leaves the
+    # improvements to the system ("improve data types where appropriate"), even if it also
+    # states explicit operations or policies: those must not suppress evidence-backed findings.
+    ask = (
+        (objective is not None or detect_objective(requirement) is not None)
+        and objective_only(requirement, snapshot, rset.target_column)
+    ) or clarify.broad_improvement(requirement)
     return rset, ask, summary(rset, cached, ask, started)
 
 

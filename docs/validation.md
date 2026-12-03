@@ -31,13 +31,19 @@ POST /pipelines/{id}/versions/{v}/validation
 | Semantic | contradictory filters (`filter_always_false`), validations that reject everything a filter keeps, ineffective/redundant validations, silent information loss (`set_null`), text comparison of dates, failure policy that can never trigger, destructive steps no requirement/decision/policy asks for (`untraced_destructive_step`) | proven → blocking; risk → warning/review |
 | Synthetic | compiled code vs an independent oracle on generated fixtures | mismatch → blocking |
 | Targets | M4 capability matrix per target | no executable target → blocking |
+| Preservation (1.1) | `preserve_values` (stored values of a column must not change) and `preserve_rows` (valid records must not be removed), from requirement or policy text. A cast that changes the type (lossy pairs such as float→decimal/integer called out), `set_null` on conversion failure, or a fill is a value change; a validation/filter/dedupe/`drop_row`/`reject_row` cast is a row removal. Authorized = backed by a satisfied/partly satisfied requirement or policy rule on that column, an accepted decision, or a clarification-built step; a model citation alone authorizes nothing | unauthorized → blocking (`unauthorized_value_change`, `unauthorized_row_rejection`); explicitly requested change to a preserved column → review (`preservation_conflict`); columns inferred from names ("financial values") → review (`preservation_scope_inferred`), never certified on inference alone |
+| Unrequested changes (1.1) | conversions and fills nobody asked for, on columns without a preservation rule | review (`untraced_value_change`) |
+| Invalidation (1.1) | a satisfied not-null/range/allowed-values rule followed by a later step that changes the column (a `set_null` cast after a not-null check; a cast or fill after a range check) | not-null → violated, others → partially satisfied (`invalidated_by_later_step`) |
 
 ### Structured constraints
 
 `Constraint {id, kind, columns, params, text, source, source_ref, modality, extraction, ambiguity}`
 with kinds `drop_column, keep_column, prohibited_column, output_columns, rename, cast, filter,
 not_null, range, allowed_values, unique, dedupe, trim, fill_missing, failure_policy,
-rejected_operation, accepted_operation, unparsed`. Each is compared with the actual spec
+rejected_operation, accepted_operation, preserve_values, preserve_rows, unparsed`. A failure-policy
+statement such as "invalid records must be rejected without failing the pipeline" is checked
+exactly (`no_fail`): a strict or threshold policy, or a `fail_pipeline` step, violates it.
+Partially satisfied mandatory policy rules are review issues (1.1; 1.0 reported nothing). Each is compared with the actual spec
 (`coverage.py`), following renames; status `satisfied | partially_satisfied | violated |
 ambiguous | unsupported | not_verifiable`, with plan evidence (step ids, `output`, `quality`) and a
 suggested revision instruction. An assumption mentioning an operation never satisfies it.
@@ -148,3 +154,42 @@ general accuracy.
   container); M6's sandbox is the execution boundary for real data.
 - Conflicts between instructions in different versions resolve to the latest instruction;
   contradictions within one instruction block readiness.
+
+## 8. Refinement (validator 1.1.0, 2026-12-03)
+
+Found in manual verification of a sales dataset with a mixed requirement (objective + "improve
+data types where appropriate" + six governance notes):
+
+- **Recommendations bypassed.** `intelligence.planning_context` asked recommendations only for
+  objective-only text; "types"/"valid" counted as concrete operations, so record-verified
+  findings (derived column, text date) were never asked and the model guessed. Now broad
+  improvement language (`clarify.broad_improvement`) also asks them; a recommendation whose
+  operations the requirement or a mandatory policy already states is not asked
+  (`clarify.stated_operations`), so a mandatory rule cannot be "rejected" as optional.
+- **Unrequested consequential steps.** The model added float→decimal casts with `set_null` and an
+  extra not-null rejection. `app/pipelines/authorization.py` screens structurally valid model
+  drafts: conversions, fills and row removals on source columns that no requirement, instruction,
+  answer, policy text, accepted decision or baseline step mentions are withheld and reported as
+  `unrequested_step_withheld` warnings (string casts needed by a kept comparison stay). Matching
+  is lenient by design; M5 checks precisely.
+- **Validator gaps.** Extraction missed "must not contain null values", "greater than or equal to
+  zero", "must be retained", "rejected without failing" and every preservation statement; the
+  observed plan failed only on `no_executable_target`. 1.1.0 adds the rows above. Re-validated,
+  the observed plan fails with `unauthorized_value_change`, `unauthorized_row_rejection` and
+  `no_executable_target` (float→decimal is still unsupported in compiler 1.2.1; it is reported
+  with reasons and never approximated). The re-planned version is `review_required` (only the
+  inferred "financial" scope needs confirmation), compiles for pandas and SQL.
+- **Fixed alongside:** validating a version with accepted decisions crashed (the trace stores
+  step ids); a column-less duplicate cast from clarification summaries; citations of model steps
+  removed by deterministic merging made a plan invalid; duplicate React keys for several
+  citations of one policy source on a step (one badge per source, all requirements kept).
+
+Evaluation after the refinement (qwen3.5:4b, 2026-12-03): `evals.validation` unchanged (dev 8/8,
+holdout 12/12, 0 false approvals/rejections, tamper 5/5). `evals.pipeline_planning --suite all`
+21/24, outcome accuracy 1.0, structural validity 1.0, 0 M5 false approvals. The 3 failures
+(`complex_wide_schema`, `policy_conflict`, `ho_standardise_dates`) fail identically with the guard
+disabled (model output: filter instead of validation, cast to timestamp). The 2 M5 false
+rejections (`revision_policy_weakening`, `prompt_injection`) reproduce on the previous commit.
+A first run exposed guard over-withholding (plurals such as "quantities"/"salaries", value-list
+filters without a column name); fixed generically (`_singular`, `_stated_values`, `-ies` plurals
+in `extract.mentions`).

@@ -7,7 +7,7 @@ satisfies a constraint. Column references follow renames through the step list.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -36,6 +36,11 @@ NUMERIC = {"integer", "decimal", "float"}
 class Plan:
     spec: PipelineSpec
     analysis: Analysis
+    # Set by the engine before preservation rules are checked: (op, input column) pairs that a
+    # requirement, decision or policy explicitly asks for, and per step id the input columns
+    # (or "*" for the whole step) whose row removal is backed by one.
+    authorized: set[tuple[str, str]] = field(default_factory=set)
+    traced: dict[str, set[str]] = field(default_factory=dict)
 
     def alias(self, column: str, upto: int | None = None) -> str:
         """The name an input column has before step ``upto`` (None: at the output)."""
@@ -114,7 +119,66 @@ def check(c: Constraint, plan: Plan) -> CoverageItem:
     handler = _HANDLERS.get(c.kind)
     if handler is None:
         return _item(c, "unsupported", "No deterministic check exists for this rule.")
-    return handler(c, plan)
+    item = handler(c, plan)
+    if item.status == "satisfied" and c.kind in {"not_null", "range", "allowed_values"}:
+        return _invalidated(item, plan) or item
+    return item
+
+
+def _invalidated(item: CoverageItem, plan: Plan) -> CoverageItem | None:
+    """A rule enforced by a step can stop holding when a later step changes the column again:
+    a cast with ``set_null`` reintroduces nulls after a not-null check; a later cast or fill
+    changes values after a range or allowed-values check."""
+    c = item.constraint
+    col = c.columns[0]
+    enforced = [ctx.index for ctx in plan.analysis.steps if ctx.step.id in item.evidence]
+    if not enforced:
+        return None
+    last = max(enforced)
+    for ctx in plan.analysis.steps[last + 1 :]:
+        name = plan.alias(col, ctx.index)
+        if name not in _step_columns(ctx.step):
+            continue
+        step = ctx.step
+        if isinstance(step, CastTypesStep):
+            before = ctx.before.get(name)
+            changes = before is None or before.type != step.params.casts[name]
+            if c.kind == "not_null" and step.params.on_error == "set_null" and changes:
+                return _item(
+                    c,
+                    "violated",
+                    f"{col} is checked for missing values by {', '.join(item.evidence)}, but the "
+                    f"later step {step.id} turns values it cannot convert into null, so the "
+                    "output can contain missing values again.",
+                    [*item.evidence, step.id],
+                    "invalidated_by_later_step",
+                    f"Validate {col} after {step.id}, or remove the conversion.",
+                )
+            if c.kind != "not_null" and changes:
+                return _item(
+                    c,
+                    "partially_satisfied",
+                    f"{col} is checked by {', '.join(item.evidence)}, but the later step "
+                    f"{step.id} converts it, so the rule is not re-checked on the final values.",
+                    [*item.evidence, step.id],
+                    "invalidated_by_later_step",
+                    f"Apply the check on {col} after {step.id}.",
+                )
+        if (
+            isinstance(step, HandleMissingStep)
+            and step.params.strategy != "drop_row"
+            and c.kind != "not_null"
+        ):
+            return _item(
+                c,
+                "partially_satisfied",
+                f"{col} is checked by {', '.join(item.evidence)}, but the later step {step.id} "
+                f"fills missing values ({step.params.strategy}) that were never checked.",
+                [*item.evidence, step.id],
+                "invalidated_by_later_step",
+                f"Apply the check on {col} after {step.id}.",
+            )
+    return None
 
 
 def _cast(c: Constraint, plan: Plan) -> CoverageItem:
@@ -161,9 +225,13 @@ def _cast(c: Constraint, plan: Plan) -> CoverageItem:
 
 def _not_null(c: Constraint, plan: Plan) -> CoverageItem:
     col = c.columns[0]
-    for ctx in plan.touching(col, ValidateNotNullStep):
+    validating = plan.touching(col, ValidateNotNullStep)
+    if validating:
         return _item(
-            c, "satisfied", f"Rows with a missing {col} are {_verb(ctx.step)}.", [ctx.step.id]
+            c,
+            "satisfied",
+            f"Rows with a missing {col} are {_verb(validating[0].step)}.",
+            [ctx.step.id for ctx in validating],
         )
     for ctx in plan.touching(col, HandleMissingStep):
         if ctx.step.params.strategy == "drop_row":
@@ -662,6 +730,8 @@ def _output(c: Constraint, plan: Plan) -> CoverageItem:
 
 def _failure(c: Constraint, plan: Plan) -> CoverageItem:
     mode, pct = c.params["mode"], c.params.get("percent")
+    if c.params.get("no_fail"):
+        return _no_fail(c, plan)
     wanted = QualityPolicy(failure_policy=mode, rejection_threshold_percent=pct)
     got = plan.spec.quality
     if quality_policy.at_least_as_strict(got, wanted):
@@ -680,6 +750,181 @@ def _failure(c: Constraint, plan: Plan) -> CoverageItem:
         ["quality"],
         "incorrect_failure_policy",
         None,
+    )
+
+
+def _no_fail(c: Constraint, plan: Plan) -> CoverageItem:
+    """Invalid records are rejected and the pipeline continues: no pipeline-level threshold may
+    fail the run and no step may fail it on a bad row."""
+    policy = quality_policy.effective(plan.spec.quality)
+    if policy.mode not in {"reject_and_continue", "reject_and_warn"}:
+        return _item(
+            c,
+            "violated",
+            f"Invalid records must not fail the pipeline, but the failure policy is "
+            f"{quality_policy.describe(plan.spec.quality)}.",
+            ["quality"],
+            "incorrect_failure_policy",
+            "Use the reject-and-continue failure policy.",
+        )
+    fatal = [
+        ctx.step.id
+        for ctx in plan.analysis.steps
+        if getattr(ctx.step.params, "on_failure", None) == "fail_pipeline"
+        or getattr(ctx.step.params, "on_error", None) == "fail_pipeline"
+    ]
+    if fatal:
+        return _item(
+            c,
+            "violated",
+            f"Invalid records must be rejected, but {', '.join(fatal)} fails the pipeline instead.",
+            fatal,
+            "incorrect_failure_behaviour",
+            f"Reject invalid rows in {', '.join(fatal)} instead of failing the pipeline.",
+        )
+    return _item(
+        c,
+        "satisfied",
+        f"Invalid records are rejected and the run continues "
+        f"({quality_policy.describe(plan.spec.quality)}).",
+        ["quality"],
+    )
+
+
+_LOSSY = {
+    ("float", "decimal"),
+    ("float", "integer"),
+    ("decimal", "integer"),
+    ("decimal", "float"),
+    ("float", "boolean"),
+    ("decimal", "boolean"),
+    ("integer", "boolean"),
+}
+
+
+def value_changes(plan: Plan, col: str) -> list[tuple[str, str, str]]:
+    """Steps that alter the stored values of an input column: (step id, op, reason)."""
+    found: list[tuple[str, str, str]] = []
+    for ctx in plan.touching(col, CastTypesStep, HandleMissingStep):
+        name = plan.alias(col, ctx.index)
+        step = ctx.step
+        if isinstance(step, CastTypesStep):
+            before = ctx.before.get(name)
+            frm, to = (before.type if before else "unknown"), step.params.casts[name]
+            if frm == to:
+                continue
+            reasons = [
+                f"converts {col} from {frm} to {to}"
+                + (" (lossy: precision or values can change)" if (frm, to) in _LOSSY else "")
+            ]
+            if step.params.on_error == "set_null":
+                reasons.append("replaces values that cannot be converted with null")
+            found.append((step.id, step.op, " and ".join(reasons)))
+        elif step.params.strategy != "drop_row":
+            found.append((step.id, step.op, f"fills missing {col} values ({step.params.strategy})"))
+    return found
+
+
+def _preserve_values(c: Constraint, plan: Plan) -> CoverageItem:
+    col = c.columns[0]
+    changes = value_changes(plan, col)
+    unauthorized = [x for x in changes if (x[1], col) not in plan.authorized]
+    if unauthorized:
+        return _item(
+            c,
+            "violated",
+            f"{col} values must be preserved, but "
+            + "; ".join(f"{sid} {why}" for sid, _, why in unauthorized)
+            + ". No requirement, decision or policy authorizes this change.",
+            [x[0] for x in unauthorized],
+            "unauthorized_value_change",
+            f"Remove the change to {col}, or request it explicitly.",
+        )
+    if changes:
+        return _item(
+            c,
+            "partially_satisfied",
+            f"{col} values must be preserved, but you explicitly asked for "
+            + "; ".join(f"{sid} {why}" for sid, _, why in changes)
+            + ". A reviewer must confirm the change is permitted.",
+            [x[0] for x in changes],
+            "preservation_conflict",
+        )
+    inferred = " (column chosen by its name)" if c.ambiguity else ""
+    return _item(c, "satisfied", f"No step changes {col} values{inferred}.")
+
+
+_ROW_REMOVING = (
+    ValidateNotNullStep,
+    ValidateRangeStep,
+    ValidateUniqueStep,
+    ValidateAllowedValuesStep,
+    FilterRowsStep,
+    RemoveDuplicatesStep,
+    HandleMissingStep,
+    CastTypesStep,
+)
+
+
+def row_removals(plan: Plan) -> list[tuple[str, list[str]]]:
+    """Steps that can remove or reject rows, with the input columns they act on ([] = whole
+    row)."""
+    inputs = [n for n, _ in plan.analysis.input_columns]
+    found: list[tuple[str, list[str]]] = []
+    for ctx in plan.analysis.steps:
+        step = ctx.step
+        if not isinstance(step, _ROW_REMOVING):
+            continue
+        if isinstance(step, HandleMissingStep) and step.params.strategy != "drop_row":
+            continue
+        if isinstance(step, CastTypesStep) and step.params.on_error != "reject_row":
+            continue
+        if getattr(step.params, "on_failure", "reject_row") != "reject_row":
+            continue
+        cols = _step_columns(step)
+        found.append((step.id, [n for n in inputs if plan.alias(n, ctx.index) in cols]))
+    return found
+
+
+def _preserve_rows(c: Constraint, plan: Plan) -> CoverageItem:
+    scope = c.params.get("scope", "all")
+    unbacked: list[str] = []
+    backed: list[str] = []
+    for sid, cols in row_removals(plan):
+        traced = plan.traced.get(sid, set())
+        loose = [] if "*" in traced else [x for x in cols if x not in traced]
+        if "*" not in traced and (loose or not cols):
+            unbacked.append(f"{sid} ({', '.join(loose) if loose else 'whole rows'})")
+        else:
+            backed.append(sid)
+    if unbacked:
+        return _item(
+            c,
+            "violated",
+            "Valid records must be preserved, but "
+            + "; ".join(unbacked)
+            + " can remove or reject rows without a requirement, decision or policy asking for it.",
+            [u.split(" ")[0] for u in unbacked],
+            "unauthorized_row_rejection",
+            "Remove the unrequested row checks, or request them explicitly.",
+        )
+    if scope == "all" and backed:
+        return _item(
+            c,
+            "partially_satisfied",
+            "All records must be preserved, but "
+            + ", ".join(backed)
+            + " reject rows as other rules require. A reviewer must decide which applies.",
+            backed,
+            "preservation_conflict",
+        )
+    return _item(
+        c,
+        "satisfied",
+        "Only rows that fail a requested or policy-backed rule can be removed."
+        if backed
+        else "No step removes rows.",
+        backed,
     )
 
 
@@ -724,4 +969,6 @@ _HANDLERS = {
     "failure_policy": _failure,
     "rejected_operation": _decision_op,
     "accepted_operation": _decision_op,
+    "preserve_values": _preserve_values,
+    "preserve_rows": _preserve_rows,
 }

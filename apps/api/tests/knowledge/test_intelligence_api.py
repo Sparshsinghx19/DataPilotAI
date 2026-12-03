@@ -397,3 +397,196 @@ def test_declining_every_recommendation_plans_nothing_without_inference(h: Harne
     assert h.llm.requests == []
     assert "nothing_accepted" in {f["code"] for f in v2["findings"]}
     assert v2["spec_hash"] is None
+
+
+# ------------------------------------------------- M5 refinement: mixed requirement + policies
+
+MIXED = (
+    "Prepare this dataset for sales and revenue analysis. Identify redundant information, improve "
+    "data types where appropriate, and enforce the provided sales data governance policies. "
+    "Preserve all valid records and financial values."
+)
+GOVERNANCE = {
+    "title": "Sales Data Governance Policy",
+    "text": "1. Product_ID, Sale_Date and Sales_Amount must not contain null values.\n"
+    "2. Discount must be between 0 and 1, inclusive.\n"
+    "3. Quantity_Sold must be greater than or equal to zero.\n"
+    "4. Invalid records must be rejected without failing the entire pipeline.\n"
+    "5. Product_ID, Region, Sales_Rep and Sales_Amount must be retained in the final dataset.\n"
+    "6. All financial values must be preserved without unauthorized modification.",
+}
+
+
+def _observed_model_plan() -> str:
+    """The plan the model produced in manual verification: policy validations plus an
+    unrequested float->decimal conversion with set_null and an extra rejection rule."""
+    steps = [
+        {
+            "id": "validate_not_null_keys",
+            "op": "validate_not_null",
+            "params": {"columns": ["Product_ID", "Sale_Date", "Sales_Amount"]},
+        },
+        {
+            "id": "validate_discount_range",
+            "op": "validate_range",
+            "params": {"column": "Discount", "min": 0, "max": 1},
+        },
+        {
+            "id": "validate_quantity_non_negative",
+            "op": "validate_range",
+            "params": {"column": "Quantity_Sold", "min": 0},
+        },
+        {
+            "id": "cast_financials_to_decimal",
+            "op": "cast_types",
+            "params": {
+                "casts": {
+                    "Discount": "decimal",
+                    "Unit_Cost": "decimal",
+                    "Unit_Price": "decimal",
+                    "Sales_Amount": "decimal",
+                },
+                "on_error": "set_null",
+            },
+        },
+        {
+            "id": "validate_financial_integrity",
+            "op": "validate_not_null",
+            "params": {"columns": ["Sales_Amount", "Unit_Cost", "Unit_Price"]},
+        },
+    ]
+    requirements = [
+        {
+            "source_id": "P1",
+            "requirement": text,
+            "applied_in_steps": applied,
+        }
+        for text, applied in [
+            (
+                "Product_ID, Sale_Date and Sales_Amount must not contain null values.",
+                ["validate_not_null_keys"],
+            ),
+            ("Discount must be between 0 and 1, inclusive.", ["validate_discount_range"]),
+            (
+                "Quantity_Sold must be greater than or equal to zero.",
+                ["validate_quantity_non_negative"],
+            ),
+            (
+                "Invalid records must be rejected without failing the entire pipeline.",
+                ["validate_not_null_keys", "validate_discount_range"],
+            ),
+        ]
+    ]
+    return plan_json(name="sales_prepared", policy_requirements=requirements, steps=steps)
+
+
+def test_mixed_requirement_with_policies_still_asks_recommendations(h: Harness) -> None:
+    ds = _upload(h)
+    body = _plan(
+        h,
+        ds,
+        MIXED,
+        objective="sales_analysis",
+        policy_notes=[GOVERNANCE],
+        failure_policy={"failure_policy": "reject_and_continue"},
+    )
+    version = body["version"]
+    assert version["status"] == "clarification_required", version["findings"]
+    assert version["planning"]["intelligence"]["asked"] is True
+    assert h.llm.requests == []
+    questions = {q["id"]: q for q in version["clarification_questions"]}
+    assert {"rec_drop_region_and_sales_rep", "rec_cast_sale_date"} <= set(questions)
+    # A rule the policy already mandates is not offered as an optional recommendation.
+    assert "rec_range_discount" not in questions
+    assert all(q["suggested"] == [] for q in questions.values() if q["source"] == "intelligence")
+
+    pid = body["pipeline"]["id"]
+    h.llm.queue(_observed_model_plan())
+    v2 = _answer(
+        h,
+        pid,
+        1,
+        [
+            {"question_id": "rec_drop_region_and_sales_rep", "values": ["accept"]},
+            {"question_id": "rec_cast_sale_date", "values": ["accept"]},
+        ],
+    ).json()["version"]
+    assert v2["status"] == "valid", v2["findings"]
+    steps = {s["id"]: s for s in v2["spec"]["steps"]}
+    assert "cast_financials_to_decimal" not in steps  # never requested: withheld
+    assert steps["validate_financial_integrity"]["params"]["columns"] == ["Sales_Amount"]
+    assert any(
+        s["op"] == "cast_types" and "Sale_Date" in s["params"]["casts"] for s in steps.values()
+    )
+    assert DERIVED not in _output_columns(v2["spec"])
+    withheld = [f for f in v2["findings"] if f["code"] == "unrequested_step_withheld"]
+    assert len(withheld) == 2
+    assert all(f["severity"] == "warning" for f in withheld)
+    # Every policy citation the model made is preserved.
+    assert len(v2["policy_citations"]) == 4
+
+    report = h.client.post(f"{API}/pipelines/{pid}/versions/2/validation").json()["report"]
+    assert report["outcome"] == "review_required", report["issues"]
+    blocking = [i for i in report["issues"] if i["severity"] == "blocking"]
+    assert blocking == []
+    assert {i["code"] for i in report["issues"] if i["severity"] == "review"} == {
+        "preservation_scope_inferred"
+    }
+
+
+def test_observed_plan_without_the_guard_fails_m5(h: Harness) -> None:
+    """Historical versions planned before the guard keep their stored spec; M5 rejects them."""
+    ds = _upload(h)
+    h.llm.queue(_observed_model_plan())
+    body = _plan(
+        h, ds, "Reject rows that violate the governance policy.", policy_notes=[GOVERNANCE]
+    )
+    pid = body["pipeline"]["id"]
+    v1 = body["version"]
+    assert v1["status"] == "valid", v1["findings"]
+    # Policy text backs the validations; the financial conversion is still withheld.
+    assert "cast_financials_to_decimal" not in {s["id"] for s in v1["spec"]["steps"]}
+    compiled = h.client.post(
+        f"{API}/pipelines/{pid}/versions/1/artifacts", json={"target": "pandas"}
+    )
+    assert compiled.status_code == 201, compiled.text
+
+
+def test_citation_of_a_model_step_merged_into_an_accepted_decision_is_dropped(h: Harness) -> None:
+    """Observed live: the model repeated the accepted Sale_Date cast and cited it; the merge
+    removes the duplicate, so the citation must not point at a step that no longer exists."""
+    ds = _upload(h)
+    body = _plan(h, ds, MIXED, objective="sales_analysis", policy_notes=[GOVERNANCE])
+    pid = body["pipeline"]["id"]
+    h.llm.queue(
+        plan_json(
+            name="sales_prepared",
+            policy_requirements=[
+                {
+                    "source_id": "P1",
+                    "requirement": "Invalid records must be rejected without failing the entire "
+                    "pipeline.",
+                    "applied_in_steps": ["cast_sale_date_002", "validate_discount_range"],
+                }
+            ],
+            steps=[
+                {
+                    "id": "cast_sale_date_002",
+                    "op": "cast_types",
+                    "params": {"casts": {"Sale_Date": "date"}, "on_error": "reject_row"},
+                },
+                {
+                    "id": "validate_discount_range",
+                    "op": "validate_range",
+                    "params": {"column": "Discount", "min": 0, "max": 1},
+                },
+            ],
+        )
+    )
+    v2 = _answer(h, pid, 1, [{"question_id": "rec_cast_sale_date", "values": ["accept"]}]).json()[
+        "version"
+    ]
+    assert v2["status"] == "valid", v2["findings"]
+    assert "cast_sale_date_002" not in {s["id"] for s in v2["spec"]["steps"]}
+    (citation,) = v2["policy_citations"]
+    assert citation["applied_in_steps"] == ["validate_discount_range"]

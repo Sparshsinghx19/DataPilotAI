@@ -64,6 +64,10 @@ call): requirement/decision coverage, policy compliance, semantic checks, synthe
 an independent oracle (`oracle.py` must never import `app.compiler`), impact, readiness gate;
 reports bound to spec/validator/compiler/policy-context hashes (stale → never ready). Bump
 `VALIDATOR_VERSION` when verdict logic changes. Never tune on `evals.validation` HOLDOUT.
+**M5 refinement** (validator 1.1.0): preservation rules (`preserve_values`/`preserve_rows`), model
+steps screened by `app/pipelines/authorization.py` (unrequested conversions/fills/row removals
+withheld), recommendations asked for mixed requirements; mandatory policy rules are never offered
+as optional recommendations.
 Next: M6 (only when asked); P1 items in
 `docs/saas-architecture.md` remain before launch. Check `docs/implementation-roadmap.md` before assuming
 anything exists.

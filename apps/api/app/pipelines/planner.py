@@ -48,7 +48,7 @@ from app.knowledge.types import (
     KnowledgeError,
     LLMProvider,
 )
-from app.pipelines import clarify, prompts
+from app.pipelines import authorization, clarify, prompts
 from app.pipelines.clarify import ClarificationQuestion, Resolution
 from app.pipelines.privacy import redact_credentials
 from app.pipelines.prompts import PlanDraft, PolicySource
@@ -422,8 +422,13 @@ class PipelinePlanner:
                 broad = any(q.id in {"keep_columns", "cleaning"} for q in questions)
                 if data.recommendations and (broad or data.ask_recommendations):
                     settled = set(data.directives.drops) | set(data.directives.retained)
+                    stated = clarify.stated_operations(
+                        [(data.requirement, False)]
+                        + [(f"{n.title}. {n.text}", True) for n in data.policy_notes],
+                        data.snapshot,
+                    )
                     questions += clarify.recommendation_questions(
-                        data.recommendations, data.snapshot, questions, settled
+                        data.recommendations, data.snapshot, questions, settled, stated
                     )
                 if questions:
                     notes.append("clarification=deterministic")
@@ -598,7 +603,10 @@ class PipelinePlanner:
                 }
             steps, merge_findings = self._merge_steps(data, list(draft.steps))
             findings.extend(merge_findings)
-            draft = draft.model_copy(update={"steps": steps})
+            draft = _without_steps(
+                draft.model_copy(update={"steps": steps}),
+                {s.id for s in draft.steps} - {s.id for s in steps},
+            )
             spec, references, assembly = self._assemble(
                 data,
                 draft,
@@ -608,9 +616,34 @@ class PipelinePlanner:
             findings.extend(assembly)
             coverage: dict[str, Any] | None = None
             if spec is not None:
-                findings.extend(
-                    validate_spec(spec, data.snapshot, allowed_connections=cfg.allowed_connections)
+                structural = validate_spec(
+                    spec, data.snapshot, allowed_connections=cfg.allowed_connections
                 )
+                if not state.get("deterministic") and not has_errors([*findings, *structural]):
+                    # Only a structurally valid draft is screened: errors go back to the model
+                    # first. Unsupported consequential steps are withheld, never applied.
+                    guarded, withheld = authorization.withhold(
+                        steps, data.snapshot, self._scope(data, state.get("sources", []))
+                    )
+                    if withheld:
+                        findings.extend(withheld)
+                        draft = _without_steps(
+                            draft.model_copy(update={"steps": guarded}),
+                            {s.id for s in steps} - {s.id for s in guarded},
+                        )
+                        spec, references, assembly = self._assemble(
+                            data, draft, state.get("sources", [])
+                        )
+                        findings.extend(assembly)
+                        structural = (
+                            validate_spec(
+                                spec, data.snapshot, allowed_connections=cfg.allowed_connections
+                            )
+                            if spec is not None
+                            else []
+                        )
+                findings.extend(structural)
+            if spec is not None:
                 directives = data.all_directives()
                 if not directives.empty():
                     problems = decisions.verify(spec, data.snapshot, directives)
@@ -774,6 +807,25 @@ class PipelinePlanner:
         if not steps:  # deterministic plan: applying the decision is the plan, not a repair
             enforced = [f for f in enforced if f.code != "decision_enforced"]
         return merged, [*findings, *enforced]
+
+    def _scope(self, data: PlannerInput, sources: list[PolicySource]) -> authorization.Scope:
+        """What the user's words, answers, decisions and policy texts authorize (see
+        ``app.pipelines.authorization``)."""
+        resolution = data.resolution
+        texts = [data.requirement, data.revision_instruction or ""]
+        texts += [f"{n.title}. {n.text}" for n in data.policy_notes]
+        texts += [s.content for s in sources]
+        protected = {s["id"] for s in data.all_directives().accepted_steps}
+        if resolution is not None:
+            texts += [*resolution.notes, *resolution.summary]
+            protected |= {s["id"] for s in resolution.pre_steps}
+        protected |= {"clarified_keep_columns"}
+        return authorization.scope(
+            texts,
+            data.snapshot,
+            protected=protected,
+            backed_steps=[m.step for m in data.mandatory],
+        )
 
     def _merge_choices(
         self, data: PlannerInput, steps: list[Any]
@@ -1004,6 +1056,19 @@ def resolve_quality(
                 )
             )
     return final, findings, f"Failure policy: {describe(final)} ({origin})."[:500]
+
+
+def _without_steps(draft: PlanDraft, gone: set[str]) -> PlanDraft:
+    """Drop citations of model steps that deterministic processing removed (a duplicate of an
+    accepted decision, a withheld unrequested step). The citation itself is kept; ids the model
+    invented are left alone so validation still reports them."""
+    if not gone:
+        return draft
+    cited = [
+        r.model_copy(update={"applied_in_steps": [x for x in r.applied_in_steps if x not in gone]})
+        for r in draft.policy_requirements
+    ]
+    return draft.model_copy(update={"policy_requirements": cited})
 
 
 def _explicit_summary(directives: Directives) -> list[str]:

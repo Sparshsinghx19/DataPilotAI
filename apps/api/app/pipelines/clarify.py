@@ -106,6 +106,60 @@ _CONCRETE = re.compile(
     r"fill|unique|allowed|reject|positive|greater|less|equal)\b",
     re.I,
 )
+# Requests that leave the concrete improvements to the system ("improve data types where
+# appropriate", "identify redundant information"): evidence-backed recommendations answer them,
+# even when the same requirement also contains explicit operations or policies.
+_BROAD = re.compile(
+    r"\b(?:improv\w*|optimi[sz]\w*|enhanc\w*|redundan\w*|where\s+(?:appropriate|needed|"
+    r"necessary|possible)|as\s+(?:appropriate|needed|necessary)|best\s+practices?|"
+    r"recommend\w*|suggest\w*|appropriate\s+(?:data\s+)?types?|proper\s+(?:data\s+)?types?)\b",
+    re.I,
+)
+
+
+def broad_improvement(requirement: str) -> bool:
+    return bool(_BROAD.search(requirement))
+
+
+# Constraint kinds (M5 extraction) and the step operation that implements them.
+KIND_OPS = {
+    "cast": "cast_types",
+    "fill_missing": "handle_missing",
+    "not_null": "validate_not_null",
+    "range": "validate_range",
+    "allowed_values": "validate_allowed_values",
+    "unique": "validate_unique",
+    "dedupe": "remove_duplicates",
+    "filter": "filter_rows",
+    "trim": "trim_whitespace",
+    "drop_column": "select_columns",
+    "keep_column": "select_columns",
+    "prohibited_column": "select_columns",
+}
+
+
+def stated_operations(
+    texts: list[tuple[str, bool]], snapshot: DatasetSnapshot
+) -> set[tuple[str, str]]:
+    """(op, column) pairs that the requirement or a policy statement already decides. A
+    recommendation for one of them is not asked: an explicit instruction needs no confirmation,
+    and a mandatory policy rule must not be offered as optional (rejecting it would not make
+    the plan compliant)."""
+    from app.validation.extract import extract  # local: validation imports pipelines modules
+
+    columns = [(n, t) for n, t, _ in snapshot.columns]
+    found: set[tuple[str, str]] = set()
+    for text, policy in texts:
+        source = "policy" if policy else "requirement"
+        for c in extract(text, columns, source=source, policy=policy):  # type: ignore[arg-type]
+            op = KIND_OPS.get(c.kind)
+            if op is None or (policy and c.modality not in {"mandatory", "exception"}):
+                continue
+            for col in c.columns:
+                found.add((op, col))
+    return found
+
+
 _BAD_VALUES = re.compile(
     r"\b(?:bad|invalid|wrong|incorrect|weird|dirty|messy|broken|garbage|suspicious|odd)\s+"
     r"(?:values?|data|rows|records|entries|numbers)\b",
@@ -330,6 +384,7 @@ def recommendation_questions(
     snapshot: DatasetSnapshot,
     existing: list[ClarificationQuestion],
     explicit: set[str],
+    stated: set[tuple[str, str]] | None = None,
 ) -> list[ClarificationQuestion]:
     """Dataset-specific decisions from supported transformation recommendations (M4.1).
 
@@ -345,6 +400,8 @@ def recommendation_questions(
         if rec.kind != "transformation" or not rec.supported or not rec.options:
             continue
         if rec.id in covered or (set(rec.columns) & explicit):
+            continue
+        if stated and _decided_by(rec, stated):
             continue
         if len(questions) >= MAX_RECOMMENDATION_QUESTIONS:
             break
@@ -374,6 +431,24 @@ def recommendation_questions(
             )
         )
     return questions
+
+
+def _decided_by(rec: Recommendation, stated: set[tuple[str, str]]) -> bool:
+    """Every operation the recommendation would add is already stated explicitly."""
+    pairs = {
+        (str(step.get("op")), column)
+        for option in rec.options
+        if option.value == "accept"
+        for step in option.effect.steps
+        for column in _step_columns(step)
+    }
+    pairs |= {
+        ("select_columns", column)
+        for option in rec.options
+        if option.value == "accept"
+        for column in option.effect.drop_columns
+    }
+    return bool(pairs) and pairs <= stated
 
 
 # --------------------------------------------------------------------------------------------
