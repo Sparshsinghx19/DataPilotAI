@@ -46,6 +46,9 @@ export interface FailurePolicySummary {
   mode: FailurePolicyMode | "legacy_max_ratio";
   label: string;
   threshold_basis_points: number | null;
+  /** Spec 1.0 only: the recorded max_rejected_ratio (counts come from the backend, which
+   * mirrors the legacy runtime comparison rejected / rows > ratio). */
+  threshold_ratio?: number | null;
   rows_basis: number | null;
   rejection_limit: number | null;
   triggered_at: number | null;

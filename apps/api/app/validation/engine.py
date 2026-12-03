@@ -73,6 +73,12 @@ class ValidationInput:
     dataset_snapshot: dict[str, Any]
     baseline_spec: dict[str, Any] | None
     snapshot: DatasetSnapshot
+    # M6: recorded reviewer resolutions of allowlisted review findings (fingerprint -> record)
+    resolutions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The revision instruction that produced this version (None: not a text revision). Only its
+    # references to "the existing steps" are checked against the earlier version; older
+    # instructions referred to versions that are no longer the baseline.
+    revision_instruction: str | None = None
 
 
 @dataclass
@@ -86,16 +92,26 @@ class Prepared:
     issues: list[Issue] = field(default_factory=list)
 
 
-def policy_context_hash(spec: PipelineSpec, notes: list[dict[str, Any]]) -> str:
-    doc = {
+def policy_context_hash(
+    spec: PipelineSpec, notes: list[dict[str, Any]], resolutions: list[str] | None = None
+) -> str:
+    doc: dict[str, Any] = {
         "references": [r.model_dump(mode="json") for r in spec.policy_references],
         "notes": notes,
         "quality": spec.quality.model_dump(mode="json"),
     }
+    if resolutions:  # reviewer resolutions are part of the context the verdict depends on
+        doc["resolutions"] = sorted(resolutions)
     return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
 
 
-def prepare(data: ValidationInput, *, run_synthetic: bool = True) -> Prepared:
+def prepare(
+    data: ValidationInput,
+    *,
+    run_synthetic: bool = True,
+    sandbox: Any = "local",
+    limits: Any = None,
+) -> Prepared:
     started = time.perf_counter()
     analysis = analyze(data.spec, "yaml")
     prepared = Prepared(data=data, analysis=analysis, started=started)
@@ -103,7 +119,7 @@ def prepare(data: ValidationInput, *, run_synthetic: bool = True) -> Prepared:
         i for i in analysis.issues if i.severity == "error" and i.code != "compile_unsupported"
     ]
     if run_synthetic and not structural_errors:
-        fixtures, expected, runs, issues = synthetic.run(data.spec)
+        fixtures, expected, runs, issues = synthetic.run(data.spec, sandbox=sandbox, limits=limits)
         prepared.fixtures, prepared.expected, prepared.runs, prepared.issues = (
             fixtures,
             expected,
@@ -124,10 +140,15 @@ def requirement_constraints(data: ValidationInput) -> tuple[list[Constraint], li
     cols = _columns(data)
     found: list[Constraint] = []
     issues: list[Issue] = []
-    texts = [("requirement", data.requirement)] + [("instruction", t) for t in data.instructions]
-    texts += [("clarification", t) for t in data.clarification]
-    for source, text in texts:
-        new = extract(text, cols, source=source)  # type: ignore[arg-type]
+    # One id namespace per extracted text: REQ for the requirement, INS<n> and CLR<n> for the
+    # n-th revision instruction and clarification (each text restarts its own numbering).
+    texts = [("requirement", "REQ", data.requirement)]
+    texts += [("instruction", f"INS{n}", t) for n, t in enumerate(data.instructions, start=1)]
+    texts += [("clarification", f"CLR{n}", t) for n, t in enumerate(data.clarification, start=1)]
+    for source, namespace, text in texts:
+        new = extract(text, cols, source=source, namespace=namespace)  # type: ignore[arg-type]
+        if source == "instruction" and text != data.revision_instruction:
+            new = [c for c in new if c.kind != "preserve_steps"]
         _conflicts_within(new, issues)
         for c in new:  # a later instruction supersedes an earlier one on the same column
             if c.kind in {"drop_column", "keep_column"}:
@@ -230,9 +251,17 @@ def _conflicts_within(items: list[Constraint], issues: list[Issue]) -> None:
 def policy_constraints(data: ValidationInput) -> list[Constraint]:
     cols = _columns(data)
     out: list[Constraint] = []
-    for ref in data.spec.policy_references:
-        for text in (ref.requirement, ref.excerpt):
-            for c in extract(text, cols, source="policy", source_ref=ref.source_id, policy=True):
+    for n, ref in enumerate(data.spec.policy_references, start=1):
+        for part, text in (("R", ref.requirement), ("E", ref.excerpt)):
+            namespace = f"POL-{ref.source_id}-{n}{part}"
+            for c in extract(
+                text,
+                cols,
+                source="policy",
+                source_ref=ref.source_id,
+                policy=True,
+                namespace=namespace,
+            ):
                 if c.kind == "unparsed" and not c.columns:
                     continue  # statements about nothing in this schema are out of scope
                 if c.kind in {"drop_column", "keep_column"} and c.modality != "mandatory":
@@ -241,12 +270,42 @@ def policy_constraints(data: ValidationInput) -> list[Constraint]:
                     out.append(c)
     for i, note in enumerate(data.policy_notes, start=1):
         text = f"{note.get('title', '')}. {note.get('text', '')}"
-        for c in extract(text, cols, source="policy", source_ref=f"P{i}", policy=True):
+        for c in extract(
+            text, cols, source="policy", source_ref=f"P{i}", policy=True, namespace=f"POL-P{i}"
+        ):
             if c.kind == "unparsed" and not c.columns:
                 continue
             if not any(_same(c, x) for x in out):
                 out.append(c)
     return out
+
+
+def unique_ids(
+    *groups: list[Constraint],
+) -> tuple[list[Constraint], ...]:
+    """Guarantee one id per constraint across a report. Namespaced extraction already keeps
+    ids apart; any remaining repeat (for example a decision listed twice) gets a deterministic
+    ``~n`` suffix in report order, so identity never depends on rendering position."""
+    seen: dict[str, int] = {}
+    out: list[list[Constraint]] = []
+    for group in groups:
+        fixed: list[Constraint] = []
+        for c in group:
+            count = seen.get(c.id, 0) + 1
+            seen[c.id] = count
+            fixed.append(c if count == 1 else c.model_copy(update={"id": f"{c.id}~{count}"}))
+        out.append(fixed)
+    return tuple(out)
+
+
+def _previous_analysis(baseline: dict[str, Any] | None) -> Any:
+    """The earlier immutable version a revision refers to, analysed like the current one."""
+    if not baseline:
+        return None
+    try:
+        return analyze(PipelineSpec.model_validate(baseline), "yaml")
+    except ValueError:  # an unreadable historical document: references stay unverifiable
+        return None
 
 
 def _same(a: Constraint, b: Constraint) -> bool:
@@ -293,16 +352,20 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
                     path=f.path,
                 )
             )
-    plan = coverage.Plan(spec, analysis)
+    plan = coverage.Plan(spec, analysis, previous=_previous_analysis(data.baseline_spec))
 
     # Requirements and decisions. Preservation rules are checked last: they need to know which
     # changes and row removals the other requirements, decisions and policies authorize.
     req_constraints, req_issues = requirement_constraints(data)
     issues += req_issues
     pol_constraints = policy_constraints(data)
+    req_constraints, pol_constraints = unique_ids(req_constraints, pol_constraints)
     req_items = [coverage.check(c, plan) for c in req_constraints if c.kind not in _PRESERVE]
     pol_items = [coverage.check(c, plan) for c in pol_constraints if c.kind not in _PRESERVE]
     _authorize(plan, req_items + pol_items, data)
+    req_constraints = resolve_remaining(
+        req_constraints, req_constraints + pol_constraints, plan, _accepted_ids(data.planning)
+    )
     req_items += [coverage.check(c, plan) for c in req_constraints if c.kind in _PRESERVE]
     pol_items += [coverage.check(c, plan) for c in pol_constraints if c.kind in _PRESERVE]
     raw = _directives(data.planning)
@@ -556,6 +619,8 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
             )
         )
 
+    issues = [_resolve(i, data.resolutions) for i in issues]
+
     # Outcome.
     blocking = [i for i in issues if i.severity == "blocking"]
     review = [i for i in issues if i.severity == "review"]
@@ -593,7 +658,7 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
         "validator_version": VALIDATOR_VERSION,
         "compiler_version": COMPILER_VERSION,
         "spec_hash": spec.content_hash(),
-        "policy_context_hash": policy_context_hash(spec, data.policy_notes),
+        "policy_context_hash": policy_context_hash(spec, data.policy_notes, list(data.resolutions)),
         "outcome": outcome,
         "checks": checks,
         "summary": {
@@ -605,7 +670,14 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
         },
         "requirements": [i.model_dump(mode="json") for i in req_items],
         "policies": [i.model_dump(mode="json") for i in pol_items],
-        "issues": [i.model_dump(mode="json") for i in issues],
+        "issues": [
+            {
+                **i.model_dump(mode="json"),
+                "fingerprint": fingerprint(i),
+                "resolvable": i.severity == "review" and i.code in RESOLVABLE,
+            }
+            for i in issues
+        ],
         "synthetic": {
             "fixtures": [
                 {"name": f.name, "purpose": f.purpose, "rows": len(f.rows)}
@@ -634,6 +706,35 @@ def finish(prepared: Prepared, sql_run: synthetic.TargetRun | None) -> dict[str,
         },
         "limitations": LIMITATIONS,
     }
+
+
+# Review findings a person may resolve by confirming an interpretation (M6). Each is about
+# scope or intent, not correctness: blocking findings, policy violations, unresolved policies,
+# weakened constraints and contradictions are never resolvable (fix the plan instead).
+RESOLVABLE = frozenset(
+    {"preservation_scope_inferred", "untraced_value_change", "untraced_destructive_step"}
+)
+
+
+def fingerprint(issue: Issue) -> str:
+    evidence = {k: v for k, v in issue.evidence.items() if k != "resolution"}
+    doc = {"code": issue.code, "path": issue.path, "evidence": evidence}
+    return hashlib.sha256(json.dumps(doc, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _resolve(issue: Issue, resolutions: dict[str, dict[str, Any]]) -> Issue:
+    if issue.severity != "review" or issue.code not in RESOLVABLE:
+        return issue
+    record = resolutions.get(fingerprint(issue))
+    if record is None:
+        return issue
+    return issue.model_copy(
+        update={
+            "severity": "info",
+            "message": f"{issue.message} Resolved by a reviewer: {record.get('note', '')}"[:900],
+            "evidence": {**issue.evidence, "resolution": record},
+        }
+    )
 
 
 _PRESERVE = {"preserve_values", "preserve_rows"}
@@ -677,6 +778,63 @@ def _authorize(plan: coverage.Plan, items: list[CoverageItem], data: ValidationI
             for col in inputs:
                 if plan.alias(col, ctx.index) in cols:
                     plan.authorized.add((ctx.step.op, col))
+
+
+# Requirement kinds that explicitly change or remove a column's values.
+_CHANGES_VALUES = {"cast", "fill_missing", "trim", "drop_column", "prohibited_column"}
+_VALUE_OPS = {"cast_types", "handle_missing", "trim_whitespace"}
+
+
+def resolve_remaining(
+    constraints: list[Constraint],
+    context: list[Constraint],
+    plan: coverage.Plan,
+    accepted: set[str],
+) -> list[Constraint]:
+    """Resolve "preserve all other values" against the schema: every input column except those a
+    requirement, decision or policy explicitly changes or removes, and those an accepted decision
+    step changes. The scope never shrinks because of what the plan happens to do, so preservation
+    grants no permission: each resolved column is checked like a named one (value changes and
+    removal). When a change names no column, "other" is unknown and the rule stays ambiguous."""
+    pending = [
+        c
+        for c in constraints
+        if c.kind == "preserve_values" and c.params.get("scope") == "remaining" and not c.columns
+    ]
+    if not pending:
+        return constraints
+    changing = [c for c in context if c.kind in _CHANGES_VALUES]
+    if any(not c.columns for c in changing):
+        return constraints
+    excluded = {
+        col
+        for c in changing
+        if not (c.kind == "fill_missing" and c.params.get("strategy") == "drop_row")
+        for col in c.columns
+    }
+    inputs = [n for n, _ in plan.analysis.input_columns]
+    for ctx in plan.analysis.steps:
+        step = ctx.step
+        decided = step.id in accepted or step.id.startswith(("clarified_", "decided_"))
+        if not decided or step.op not in _VALUE_OPS:
+            continue
+        if step.op == "handle_missing" and step.params.strategy == "drop_row":
+            continue
+        cols = coverage._step_columns(step)
+        excluded |= {n for n in inputs if plan.alias(n, ctx.index) in cols}
+    remaining = [n for n in inputs if n not in excluded]
+    if not remaining:
+        return constraints
+    out: list[Constraint] = []
+    for c in constraints:
+        if c in pending:
+            out += [
+                c.model_copy(update={"id": f"{c.id}-{col}", "columns": [col], "ambiguity": None})
+                for col in remaining
+            ]
+        else:
+            out.append(c)
+    return out
 
 
 def _inferred_scope(items: list[CoverageItem]) -> list[Issue]:

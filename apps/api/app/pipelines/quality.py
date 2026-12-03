@@ -22,6 +22,7 @@ compiled runtime, so boundaries agree everywhere (no floating point).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,6 +49,26 @@ def rejection_limit(rows_read: int, basis_points: int) -> int:
     """The largest rejected-record count that does not exceed the threshold (rounded down: a
     fractional allowance never permits an extra record)."""
     return (rows_read * basis_points) // BASIS
+
+
+def legacy_rejection_limit(rows_read: int, max_ratio: float) -> int:
+    """Spec 1.0: the largest rejected count the runtimes accept. They fail when
+    ``rejected / total > max_ratio`` (float division), so this mirrors that exact comparison
+    instead of re-deriving it in basis points."""
+    if rows_read <= 0:
+        return 0
+    limit = min(rows_read, max(0, math.floor(max_ratio * rows_read)))
+    while limit < rows_read and (limit + 1) / rows_read <= max_ratio:
+        limit += 1
+    while limit > 0 and limit / rows_read > max_ratio:
+        limit -= 1
+    return limit
+
+
+def legacy_basis_points(max_ratio: float) -> int | None:
+    """The ratio as basis points when it is exactly representable (0.05 -> 500), else None."""
+    bp = round(max_ratio * BASIS)
+    return bp if abs(bp / BASIS - max_ratio) < 1e-12 else None
 
 
 def threshold_exceeded(rejected: int, rows_read: int, basis_points: int) -> bool:
@@ -136,6 +157,17 @@ def summary(quality: Quality | QualityPolicy, rows: int | None) -> dict[str, Any
         "rejection_limit": None,
         "triggered_at": None,
     }
+    if policy.mode == LEGACY_MODE:
+        # Spec 1.0 records a ratio, not basis points: show it, and compute the counts with the
+        # legacy runtime comparison (never applies to spec 1.1 policies).
+        ratio = float(policy.legacy_ratio or 0.0)
+        out["threshold_basis_points"] = legacy_basis_points(ratio)
+        out["threshold_ratio"] = ratio
+        if rows is not None:
+            limit = legacy_rejection_limit(rows, ratio)
+            out["rejection_limit"] = limit
+            out["triggered_at"] = limit + 1 if limit < rows else None
+        return out
     if policy.basis_points is not None and rows is not None:
         limit = rejection_limit(rows, policy.basis_points)
         out["rejection_limit"] = limit

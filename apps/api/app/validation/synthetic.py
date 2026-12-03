@@ -5,13 +5,14 @@
    numbers, duplicates, padded and hostile strings, multi-violation rows, empty input, all-invalid
    input and rejection-threshold boundaries). No customer data is ever used.
 2. ``oracle.run`` computes the expected result independently of the compiled runtimes.
-3. The deterministic compiler (never an LLM) produces the pandas package, which runs in a
-   subprocess in a fresh temporary directory: ``python -I``, an empty environment (no
-   credentials, no proxy settings), a wall-clock timeout, POSIX CPU/memory/file-size limits where
-   available, bounded fixture size, and no destination (managed-dataset outputs only: plans with
-   a Postgres destination are not executed). PostgreSQL runs only when an isolated verification
-   database is configured (``VALIDATION_SQL_URL``), inside a throwaway schema with a statement
-   timeout. This is synthetic verification, not execution (M6).
+3. The deterministic compiler (never an LLM) produces the pandas package, which runs inside
+   the M6 execution sandbox (``app.execution.sandbox``: the hardened runner container when
+   ``EXECUTION_SANDBOX=docker``), with bounded fixtures, a wall-clock timeout and no
+   destination (managed-dataset outputs only: plans with a Postgres destination are not
+   executed). Without a usable sandbox the pandas evidence is reported as unavailable.
+   PostgreSQL runs only when an isolated verification database is configured
+   (``VALIDATION_SQL_URL``), inside a throwaway schema with a statement timeout. This is
+   synthetic verification, not execution (M6).
 """
 
 from __future__ import annotations
@@ -22,20 +23,23 @@ import datetime as dt
 import io
 import json
 import math
-import os
-import subprocess
-import sys
-import tempfile
 import time
+import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
 from app.compiler.core import CompileError, compile_spec
 from app.compiler.render import Provenance
+from app.execution.sandbox import (
+    CODE_FILES,
+    Limits,
+    ProcessSandbox,
+    Sandbox,
+    SandboxUnavailable,
+)
 from app.pipelines import quality as quality_policy
 from app.pipelines.spec import (
     CastTypesStep,
@@ -354,125 +358,147 @@ def _provenance(spec: PipelineSpec) -> Provenance:
     return Provenance("synthetic-validation", 0, spec.content_hash(), "", False, "synthetic")
 
 
-def _limits() -> None:  # pragma: no cover - POSIX only, runs in the child
-    import resource
-
-    res: Any = resource
-    res.setrlimit(res.RLIMIT_AS, (1024 * 1024 * 1024, 1024 * 1024 * 1024))
-    res.setrlimit(res.RLIMIT_CPU, (RUN_TIMEOUT_SECONDS, RUN_TIMEOUT_SECONDS))
-    res.setrlimit(res.RLIMIT_FSIZE, (16 * 1024 * 1024, 16 * 1024 * 1024))
-
-
-def _read_csv(path: Path) -> list[dict[str, str]]:
-    if not path.exists():
+def _csv_rows(data: bytes | None) -> list[dict[str, str]]:
+    if not data:
         return []
-    return list(csv.DictReader(io.StringIO(path.read_text(encoding="utf-8"))))
+    return list(csv.DictReader(io.StringIO(data.decode("utf-8"))))
+
+
+def synthetic_limits(base: Limits | None = None) -> Limits:
+    """Fixtures are tiny: a short wall clock and the configured (or default) resource limits."""
+    if base is None:
+        return Limits(RUN_TIMEOUT_SECONDS * 2, 768, 1.0, 64, 128, 8 * 1024 * 1024, 16 * 1024 * 1024)
+    return Limits(
+        timeout_seconds=min(base.timeout_seconds, RUN_TIMEOUT_SECONDS * 2),
+        memory_mb=base.memory_mb,
+        cpus=base.cpus,
+        pids=base.pids,
+        tmpfs_mb=min(base.tmpfs_mb, 128),
+        max_input_bytes=8 * 1024 * 1024,
+        max_output_bytes=16 * 1024 * 1024,
+    )
 
 
 def run_pandas(
-    spec: PipelineSpec, fixtures: list[Fixture], expected: dict[str, oracle.Result | None]
+    spec: PipelineSpec,
+    fixtures: list[Fixture],
+    expected: dict[str, oracle.Result | None],
+    sandbox: Sandbox | None = None,
+    limits: Limits | None = None,
 ) -> TargetRun:
+    """Run the compiled pandas package on every fixture inside the execution sandbox (one
+    sandbox run for all fixtures). Without a usable sandbox the evidence is reported as
+    unavailable: it is never replaced by a syntax check or an unisolated run."""
     started = time.perf_counter()
+    if sandbox is None:
+        return TargetRun(
+            "pandas",
+            "unavailable",
+            "No execution sandbox is configured (EXECUTION_SANDBOX=disabled); pandas semantics "
+            "were not executed.",
+        )
+    reason = sandbox.check()
+    if reason:
+        return TargetRun("pandas", "unavailable", f"{reason} pandas semantics were not executed.")
     try:
         files = compile_spec(spec, "pandas", _provenance(spec)).package_files
     except CompileError as exc:
         return TargetRun("pandas", "skipped", f"not compilable: {exc}")
-    results = []
+    code = {name: files[name] for name in CODE_FILES}
+    try:
+        run = sandbox.run(
+            code,
+            {fx.name: fx.csv().encode("utf-8") for fx in fixtures},
+            limits=synthetic_limits(limits),
+            label=f"syn-{uuid.uuid4().hex[:16]}",
+            kind="synthetic",
+        )
+    except SandboxUnavailable as exc:
+        return TargetRun("pandas", "unavailable", f"{exc} pandas semantics were not executed.")
+    isolation = (
+        "Executed in the isolated runner container."
+        if sandbox.isolation == "container"
+        else "Executed in a local process sandbox (development only; not an isolation boundary)."
+    )
+    results: list[dict[str, Any]] = []
     failed = False
-    env = {"PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
-    if os.name == "nt":
-        env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", "C:\\Windows")
-    with tempfile.TemporaryDirectory(prefix="dp-synthetic-") as tmp:
-        root = Path(tmp)
-        for name in ("pipeline.py", "datapilot_runtime.py"):
-            (root / name).write_text(files[name], encoding="utf-8")
+    if run.exit_code != 0 or run.timed_out:
+        why = (
+            "timed out"
+            if run.timed_out
+            else "out of memory"
+            if run.oom_killed
+            else run.runner_error or f"sandbox exit {run.exit_code}"
+        )
         for fx in fixtures:
-            work = root / fx.name
-            work.mkdir()
-            (work / "in.csv").write_text(fx.csv(), encoding="utf-8")
-            try:
-                proc = subprocess.run(  # noqa: S603 - fixed argv; deterministic compiler output
-                    [
-                        sys.executable,
-                        "-I",
-                        str(root / "pipeline.py"),
-                        "--input",
-                        "in.csv",
-                        "--output",
-                        "out.csv",
-                        "--rejected",
-                        "rej.csv",
-                    ],
-                    cwd=work,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=RUN_TIMEOUT_SECONDS,
-                    preexec_fn=_limits if os.name == "posix" else None,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                results.append({"fixture": fx.name, "passed": False, "problems": ["timed out"]})
-                failed = True
-                continue
-            summary, failure = None, None
-            if proc.returncode == 0:
-                summary = json.loads(proc.stdout.strip().splitlines()[-1])
-            elif proc.returncode == 2:
-                failure = json.loads(proc.stderr.strip().splitlines()[-1]).get("step")
-            else:
-                results.append(
-                    {
-                        "fixture": fx.name,
-                        "passed": False,
-                        "problems": [f"exit {proc.returncode}: {proc.stderr[-300:]}"],
-                    }
-                )
-                failed = True
-                continue
-            want = expected.get(fx.name)
-            rejected = {int(r["input_row"]): r["step_id"] for r in _read_csv(work / "rej.csv")}
-            if want is None:
-                results.append(
-                    {
-                        "fixture": fx.name,
-                        "passed": None,
-                        "problems": [],
-                        "note": "oracle cannot model this plan; ran without an expectation",
-                        "summary": summary,
-                        "failure": failure,
-                    }
-                )
-                continue
-            problems = compare(
-                want,
-                _read_csv(work / "out.csv") if failure is None else None,
-                summary,
-                rejected,
-                failure,
-            )
-            failed = failed or bool(problems)
+            results.append({"fixture": fx.name, "passed": False, "problems": [why]})
+        return TargetRun(
+            "pandas", "failed", isolation, results, round((time.perf_counter() - started) * 1000, 3)
+        )
+    for fx in fixtures:
+        res = run.results[fx.name]
+        summary, failure = None, None
+        if res.timed_out:
+            results.append({"fixture": fx.name, "passed": False, "problems": ["timed out"]})
+            failed = True
+            continue
+        if res.exit_code == 0:
+            summary = res.summary
+        elif res.exit_code == 2:
+            failure = (res.failure or {}).get("step")
+        else:
             results.append(
                 {
                     "fixture": fx.name,
-                    "purpose": fx.purpose,
-                    "passed": not problems,
-                    "problems": problems,
-                    "rows": len(fx.rows),
-                    "expected": {
-                        "rows_out": len(want.rows),
-                        "rejected": len(want.rejected),
-                        "failure": want.failure,
-                        "warnings": want.warnings,
-                    },
-                    "actual": {"summary": summary, "failure": failure},
+                    "passed": False,
+                    "problems": [f"exit {res.exit_code}: {res.stderr_tail[-300:]}"],
                 }
             )
+            failed = True
+            continue
+        want = expected.get(fx.name)
+        rejected = {int(r["input_row"]): r["step_id"] for r in _csv_rows(res.rejected)}
+        if want is None:
+            results.append(
+                {
+                    "fixture": fx.name,
+                    "passed": None,
+                    "problems": [],
+                    "note": "oracle cannot model this plan; ran without an expectation",
+                    "summary": summary,
+                    "failure": failure,
+                }
+            )
+            continue
+        problems = compare(
+            want,
+            _csv_rows(res.output) if failure is None else None,
+            summary,
+            rejected,
+            failure,
+        )
+        failed = failed or bool(problems)
+        results.append(
+            {
+                "fixture": fx.name,
+                "purpose": fx.purpose,
+                "passed": not problems,
+                "problems": problems,
+                "rows": len(fx.rows),
+                "expected": {
+                    "rows_out": len(want.rows),
+                    "rejected": len(want.rejected),
+                    "failure": want.failure,
+                    "warnings": want.warnings,
+                },
+                "actual": {"summary": summary, "failure": failure},
+            }
+        )
     status = "failed" if failed else "passed"
     if all(r["passed"] is None for r in results):
         status = "skipped"
     return TargetRun(
-        "pandas", status, "", results, round((time.perf_counter() - started) * 1000, 3)
+        "pandas", status, isolation, results, round((time.perf_counter() - started) * 1000, 3)
     )
 
 
@@ -659,11 +685,22 @@ def pyspark_compile(spec: PipelineSpec) -> TargetRun:
     )
 
 
+_LOCAL = ProcessSandbox()
+
+
 def run(
-    spec: PipelineSpec, *, run_pandas_target: bool = True
+    spec: PipelineSpec,
+    *,
+    run_pandas_target: bool = True,
+    sandbox: Sandbox | str | None = "local",
+    limits: Limits | None = None,
 ) -> tuple[list[Fixture], dict[str, oracle.Result | None], list[TargetRun], list[Issue]]:
     """Generate fixtures, compute oracle expectations and run the pandas target (blocking; call
-    from a worker thread). SQL is run separately (async) by the engine when configured."""
+    from a worker thread). SQL is run separately (async) by the engine when configured.
+
+    The API always passes the configured sandbox (``app.execution.sandbox.create_sandbox``);
+    ``"local"`` (the default for offline tools and unit tests) is the process sandbox."""
+    box: Sandbox | None = _LOCAL if sandbox == "local" else sandbox  # type: ignore[assignment]
     fixtures = generate(spec)
     expected: dict[str, oracle.Result | None] = {}
     issues: list[Issue] = []
@@ -693,7 +730,7 @@ def run(
             )
         )
     elif run_pandas_target:
-        runs.append(run_pandas(spec, fixtures, expected))
+        runs.append(run_pandas(spec, fixtures, expected, box, limits))
     runs.append(yaml_round_trip(spec))
     runs.append(pyspark_compile(spec))
     return fixtures, expected, runs, issues

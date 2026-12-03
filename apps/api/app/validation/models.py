@@ -26,6 +26,8 @@ ConstraintKind = Literal[
     "accepted_operation",
     "preserve_values",
     "preserve_rows",
+    "preserve_steps",
+    "step_order",
     "unparsed",
 ]
 Source = Literal["requirement", "instruction", "clarification", "decision", "policy", "baseline"]

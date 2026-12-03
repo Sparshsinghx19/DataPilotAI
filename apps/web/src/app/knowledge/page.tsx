@@ -20,7 +20,7 @@ export default function KnowledgeAssistantPage() {
         description={platformModule.summary}
         meta={
           <Badge variant="outline" className="text-xs">
-            Milestone {platformModule.milestone}
+            Available
           </Badge>
         }
       />

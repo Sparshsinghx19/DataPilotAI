@@ -378,6 +378,18 @@ def detect(requirement: str, snapshot: DatasetSnapshot) -> list[ClarificationQue
 
 MAX_RECOMMENDATION_QUESTIONS = 8
 
+# Summary prefixes of recommendation decisions. A decision is enforced structurally (accepted
+# steps are protected, drops and rejected operations are directives), so its summary text must
+# never be read back as a requirement: "Rejected: Enforce Discount between 0 and 1" is not a
+# request to enforce that range, and "Accepted: Remove Region_and_Sales_Rep" does not authorize
+# row rejection on Region or Sales_Rep.
+DECISION_ACCEPTED = "Accepted: "
+DECISION_REJECTED = "Rejected: "
+
+
+def is_decision_summary(text: str) -> bool:
+    return text.startswith((DECISION_ACCEPTED, DECISION_REJECTED))
+
 
 def recommendation_questions(
     recommendations: list[Recommendation],
@@ -699,7 +711,7 @@ def _resolve_recommendation(
                 for column in _step_columns(step):
                     if (step["op"], column) not in directives.rejected:
                         directives.rejected.append((step["op"], column))
-        resolution.summary.append(f"Rejected: {rec.title} (kept as is).")
+        resolution.summary.append(f"{DECISION_REJECTED}{rec.title} (kept as is).")
     else:
         record["decision"] = "accepted" if choice == "accept" else "modified"
         effect = option.effect or Effect()
@@ -708,7 +720,7 @@ def _resolve_recommendation(
                 directives.drops.append(column)
         resolution.pre_steps.extend(effect.steps)
         directives.accepted_steps.extend(effect.steps)
-        resolution.summary.append(f"Accepted: {option.label} ({rec.title}).")
+        resolution.summary.append(f"{DECISION_ACCEPTED}{option.label} ({rec.title}).")
     record["effect"] = (option.effect or Effect()).model_dump()
     directives.records.append(record)
 

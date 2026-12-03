@@ -21,6 +21,7 @@ from app.pipelines.spec import (
     QualityPolicy,
     RemoveDuplicatesStep,
     RenameColumnsStep,
+    SelectColumnsStep,
     TrimWhitespaceStep,
     ValidateAllowedValuesStep,
     ValidateNotNullStep,
@@ -41,6 +42,9 @@ class Plan:
     # (or "*" for the whole step) whose row removal is backed by one.
     authorized: set[tuple[str, str]] = field(default_factory=set)
     traced: dict[str, set[str]] = field(default_factory=dict)
+    # The previous immutable version a revision refers to ("the existing steps"); None for a
+    # first version or when no earlier valid version exists.
+    previous: Analysis | None = None
 
     def alias(self, column: str, upto: int | None = None) -> str:
         """The name an input column has before step ``upto`` (None: at the output)."""
@@ -226,6 +230,26 @@ def _cast(c: Constraint, plan: Plan) -> CoverageItem:
 def _not_null(c: Constraint, plan: Plan) -> CoverageItem:
     col = c.columns[0]
     validating = plan.touching(col, ValidateNotNullStep)
+    if validating and c.params.get("action") == "fail":
+        # The requirement asked for the run to fail; rejecting and continuing is a different
+        # outcome (the run succeeds with fewer rows), so it never satisfies the rule.
+        fatal = [ctx for ctx in validating if ctx.step.params.on_failure == "fail_pipeline"]
+        if fatal:
+            return _item(
+                c,
+                "satisfied",
+                f"A missing {col} fails the pipeline (fail_pipeline).",
+                [ctx.step.id for ctx in fatal],
+            )
+        return _item(
+            c,
+            "violated",
+            f"The requirement fails the pipeline when {col} is missing, but the plan only "
+            f"rejects those rows ({validating[0].step.params.on_failure}) and continues.",
+            [ctx.step.id for ctx in validating],
+            "incorrect_failure_behaviour",
+            f"Set on_failure to fail_pipeline for the not-null check on {col}.",
+        )
     if validating:
         return _item(
             c,
@@ -827,6 +851,17 @@ def value_changes(plan: Plan, col: str) -> list[tuple[str, str, str]]:
 
 def _preserve_values(c: Constraint, plan: Plan) -> CoverageItem:
     col = c.columns[0]
+    if c.params.get("scope") == "remaining" and plan.alias(col) not in plan.output:
+        # "Preserve all other values" covers this column: removing it loses its values.
+        return _item(
+            c,
+            "violated",
+            f"{col} values must be preserved (all other values), but {col} is not in the "
+            "output and no requirement asks to remove it.",
+            [],
+            "unauthorized_value_change",
+            f"Keep {col}, or request its removal explicitly.",
+        )
     changes = value_changes(plan, col)
     unauthorized = [x for x in changes if (x[1], col) not in plan.authorized]
     if unauthorized:
@@ -884,6 +919,122 @@ def row_removals(plan: Plan) -> list[tuple[str, list[str]]]:
         cols = _step_columns(step)
         found.append((step.id, [n for n in inputs if plan.alias(n, ctx.index) in cols]))
     return found
+
+
+def _comparable(ctx: StepContext) -> dict[str, Any]:
+    """A step's parameters for comparison across versions. Column lists are order-free, and a
+    deduplication subset naming every column available at that point equals ``subset: null``."""
+    params = ctx.step.params.model_dump(mode="json")
+    subset = params.get("subset")
+    if isinstance(ctx.step, RemoveDuplicatesStep) and subset is not None:
+        params["subset"] = None if set(subset) == set(ctx.before) else subset
+    for key in ("columns", "subset"):
+        if isinstance(ctx.step, SelectColumnsStep) and key == "columns":
+            continue  # selection order is the output column order
+        if isinstance(params.get(key), list):
+            params[key] = sorted(params[key])
+    return {"op": ctx.step.op, "params": params}
+
+
+def _preserve_steps(c: Constraint, plan: Plan) -> CoverageItem:
+    if plan.previous is None:
+        return _item(
+            c,
+            "not_verifiable",
+            "This instruction refers to steps of an earlier version, but no earlier valid "
+            "version is available to compare with; a reviewer must confirm it.",
+            code="not_parsed",
+        )
+    wanted = set(c.params.get("ops") or [])
+    excepted = set(c.params.get("except") or [])
+
+    def pick(steps: list[StepContext]) -> list[StepContext]:
+        return [
+            x for x in steps if ("*" in wanted and x.step.op not in excepted) or x.step.op in wanted
+        ]
+
+    before, now = pick(plan.previous.steps), pick(plan.analysis.steps)
+    if not before and "*" in wanted:
+        before_ops = {x.step.op for x in plan.previous.steps} - excepted
+        if not now:
+            return _item(
+                c,
+                "satisfied",
+                "No other operation was added, removed or changed"
+                + (f" (unchanged: {', '.join(sorted(before_ops))})." if before_ops else "."),
+                [],
+            )
+    elif not before:
+        return _item(
+            c,
+            "violated",
+            "The earlier version has no " + ", ".join(sorted(wanted)) + " step to preserve.",
+            [],
+            "missing_transformation",
+        )
+    old = [_comparable(x) for x in before]
+    new = [_comparable(x) for x in now]
+    if old == new:
+        return _item(
+            c,
+            "satisfied",
+            "Unchanged from the earlier version (parameters, columns, failure behaviour and "
+            "order): " + ", ".join(x.step.id for x in now) + ".",
+            [x.step.id for x in now],
+        )
+    changes: list[str] = []
+    for i in range(max(len(old), len(new))):
+        o = old[i] if i < len(old) else None
+        n = new[i] if i < len(new) else None
+        if o == n:
+            continue
+        if o is None and n is not None:
+            changes.append(f"{now[i].step.id} ({n['op']}) was added")
+        elif n is None and o is not None:
+            changes.append(f"{before[i].step.id} ({o['op']}) was removed")
+        elif o is not None and n is not None and o["op"] != n["op"]:
+            changes.append(f"the order changed at {now[i].step.id}")
+        elif o is not None and n is not None:
+            keys = set(o["params"]) | set(n["params"])
+            diff = sorted(k for k in keys if o["params"].get(k) != n["params"].get(k))
+            changes.append(f"{now[i].step.id} changed {', '.join(diff)}")
+    return _item(
+        c,
+        "violated",
+        "The steps you asked to preserve changed: " + "; ".join(changes) + ".",
+        [x.step.id for x in now],
+        "preserved_step_changed",
+        "Restore the earlier version's steps exactly.",
+    )
+
+
+def _step_order(c: Constraint, plan: Plan) -> CoverageItem:
+    op, after = str(c.params["op"]), c.params.get("relation") == "after"
+    others = set(c.params.get("others") or [])
+    mine = [x for x in plan.analysis.steps if x.step.op == op]
+    theirs = [x for x in plan.analysis.steps if x.step.op in others]
+    if not mine or not theirs:
+        missing = op if not mine else ", ".join(sorted(others))
+        return _item(
+            c, "violated", f"The plan has no {missing} step to order.", [], "missing_transformation"
+        )
+    ok = (
+        min(x.index for x in mine) > max(x.index for x in theirs)
+        if after
+        else max(x.index for x in mine) < min(x.index for x in theirs)
+    )
+    ids = [x.step.id for x in mine + theirs]
+    where = "after" if after else "before"
+    if ok:
+        return _item(c, "satisfied", f"{op} runs {where} {', '.join(sorted(others))}.", ids)
+    return _item(
+        c,
+        "violated",
+        f"{op} must run {where} {', '.join(sorted(others))}, but the plan orders them otherwise.",
+        ids,
+        "incorrect_order",
+        f"Move the {op} step {where} {', '.join(sorted(others))}.",
+    )
 
 
 def _preserve_rows(c: Constraint, plan: Plan) -> CoverageItem:
@@ -970,5 +1121,7 @@ _HANDLERS = {
     "rejected_operation": _decision_op,
     "accepted_operation": _decision_op,
     "preserve_values": _preserve_values,
+    "preserve_steps": _preserve_steps,
+    "step_order": _step_order,
     "preserve_rows": _preserve_rows,
 }

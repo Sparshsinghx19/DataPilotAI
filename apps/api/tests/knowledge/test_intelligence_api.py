@@ -590,3 +590,90 @@ def test_citation_of_a_model_step_merged_into_an_accepted_decision_is_dropped(h:
     assert "cast_sale_date_002" not in {s["id"] for s in v2["spec"]["steps"]}
     (citation,) = v2["policy_citations"]
     assert citation["applied_in_steps"] == ["validate_discount_range"]
+
+
+def test_decision_summaries_never_authorize_or_require_rules(h: Harness) -> None:
+    """M6 live run (sales_data, Scenario A): the decision summaries "Accepted: Remove
+    Region_and_Sales_Rep" and "Rejected: Enforce Discount between 0 and 1" were read back as text.
+    The planner then let the model reject rows with a missing Region, Sales_Rep or Discount, and
+    the validator demanded the Discount range the user had rejected. Decisions are structural:
+    their summaries must neither authorize steps nor become requirements."""
+    ds = _upload(h)
+    requirement = (
+        "Prepare this dataset for sales and revenue analysis. Identify redundant information and "
+        "improve data types where appropriate. Preserve all valid records and financial values."
+    )
+    body = _plan(
+        h,
+        ds,
+        requirement,
+        objective="sales_analysis",
+        failure_policy={"failure_policy": "reject_and_continue"},
+    )
+    version = body["version"]
+    questions = {q["id"] for q in version["clarification_questions"]}
+    assert {
+        "rec_cast_sale_date",
+        "rec_drop_region_and_sales_rep",
+        "rec_range_discount",
+    } <= questions
+    pid = body["pipeline"]["id"]
+    kept = [
+        "Product_ID",
+        "Sale_Date",
+        "Sales_Rep",
+        "Region",
+        "Sales_Amount",
+        "Quantity_Sold",
+        "Product_Category",
+        "Unit_Cost",
+        "Unit_Price",
+        "Customer_Type",
+        "Discount",
+        "Payment_Method",
+        "Sales_Channel",
+    ]
+    h.llm.queue(  # the plan qwen3.5:4b produced in the live run
+        plan_json(
+            name="sales_data_cleaned",
+            policy_requirements=[],
+            steps=[
+                {"id": "remove_derived", "op": "select_columns", "params": {"columns": kept}},
+                {
+                    "id": "validate_not_null_all_cols",
+                    "op": "validate_not_null",
+                    "params": {
+                        "columns": ["Sale_Date", "Sales_Rep", "Region", "Discount"],
+                        "on_failure": "reject_row",
+                    },
+                },
+            ],
+        )
+    )
+    v2 = _answer(
+        h,
+        pid,
+        1,
+        [
+            {"question_id": "rec_cast_sale_date", "values": ["accept"]},
+            {"question_id": "rec_drop_region_and_sales_rep", "values": ["accept"]},
+            {"question_id": "rec_range_discount", "values": ["reject"]},
+        ],
+    ).json()["version"]
+    assert v2["status"] == "valid", v2["findings"]
+    not_null = [s for s in v2["spec"]["steps"] if s["op"] == "validate_not_null"]
+    for step in not_null:  # nobody asked to reject rows with a missing Region/Sales_Rep/Discount
+        assert not {"Sales_Rep", "Region", "Discount"} & set(step["params"]["columns"])
+    assert "unrequested_step_withheld" in {f["code"] for f in v2["findings"]}
+    assert not any(s["op"] == "validate_range" for s in v2["spec"]["steps"])
+
+    report = h.client.post(f"{API}/pipelines/{pid}/versions/2/validation").json()
+    issues = report["report"]["issues"]
+    assert not any(
+        i["code"] == "missing_transformation" and "Discount" in i["message"] for i in issues
+    ), issues
+    assert not any(i["code"] == "unauthorized_row_rejection" for i in issues), issues
+    assert report["outcome"] != "validation_failed", issues
+    constraint_ids = [i["constraint"]["id"] for i in report["report"]["requirements"]]
+    assert len(constraint_ids) == len(set(constraint_ids)), constraint_ids  # validator 1.2.2
+    assert _output_columns(v2["spec"]) == kept

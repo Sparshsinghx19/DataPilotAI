@@ -7,6 +7,9 @@ import { ValidationErrors } from "@/components/pipelines/source-inputs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { resolveFinding } from "@/lib/api/executions";
 import {
   getValidation,
   validateVersion,
@@ -21,7 +24,7 @@ export const OUTCOME_LABELS: Record<ValidationOutcome, { label: string; tone: st
   ready_for_approval: {
     label: "Ready for human approval",
     tone: "border-emerald-600/40 text-emerald-700 dark:text-emerald-400",
-    text: "Every check passed. A person still has to approve it before execution (M6).",
+    text: "Every check passed. A person still has to approve it in Execution below before it can run.",
   },
   review_required: {
     label: "Review required",
@@ -63,15 +66,37 @@ const STATUS_TONE: Record<string, string> = {
   unsupported: "text-muted-foreground",
 };
 
+/** Stable React keys for coverage items. Reports from validator 1.2.2 on give every constraint
+ * a unique id; older stored reports could repeat one (for example REQ-1 for two different
+ * clarification answers), so the key also carries the constraint's provenance and content,
+ * and only a truly identical repeat gets an occurrence suffix. */
+export function coverageKeys(items: CoverageItem[]): string[] {
+  const seen = new Map<string, number>();
+  return items.map(({ constraint: c }) => {
+    const base = [c.id, c.source, c.source_ref ?? "", c.kind, c.columns.join(","), JSON.stringify(c.params ?? {}), c.text].join("|");
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return count === 1 ? base : `${base}#${count}`;
+  });
+}
+
 function Coverage({ items, empty }: { items: CoverageItem[]; empty: string }) {
   if (!items.length) return <p className="text-muted-foreground text-xs">{empty}</p>;
+  const keys = coverageKeys(items);
+  const idCounts = new Map<string, number>();
+  for (const item of items) idCounts.set(item.constraint.id, (idCounts.get(item.constraint.id) ?? 0) + 1);
   return (
     <ul className="divide-y rounded-md border text-sm">
-      {items.map((item) => (
-        <li key={item.constraint.id} className="space-y-1 p-2">
+      {items.map((item, n) => (
+        <li key={keys[n]} className="space-y-1 p-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className={cn("text-xs font-medium", STATUS_TONE[item.status])}>{item.status.replace(/_/g, " ")}</span>
             <code className="text-muted-foreground text-[11px]">{item.constraint.id}</code>
+            {(idCounts.get(item.constraint.id) ?? 0) > 1 ? (
+              <span className="text-muted-foreground text-[10px]" title="Reports from earlier validator versions could reuse an identifier. Re-run validation to assign unique identifiers.">
+                (identifier repeated in this older report)
+              </span>
+            ) : null}
             <span className="text-xs">{item.constraint.kind.replace(/_/g, " ")}</span>
             {item.constraint.columns.length ? (
               <span className="text-muted-foreground text-xs">{item.constraint.columns.join(", ")}</span>
@@ -98,7 +123,50 @@ function Coverage({ items, empty }: { items: CoverageItem[]; empty: string }) {
   );
 }
 
-function Issues({ issues, onSuggest }: { issues: ValidationIssue[]; onSuggest?: (text: string) => void }) {
+function Resolve({ issue, onResolve }: { issue: ValidationIssue; onResolve: (fingerprint: string, note: string) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!issue.resolvable || !issue.fingerprint) return null;
+  if (!open) {
+    return (
+      <Button type="button" variant="ghost" size="sm" className="mt-1 h-7 px-2 text-xs" onClick={() => setOpen(true)}>
+        Confirm as reviewer…
+      </Button>
+    );
+  }
+  const fingerprint = issue.fingerprint;
+  return (
+    <div className="mt-2 space-y-1">
+      <Label htmlFor={`resolve-${fingerprint}`} className="text-xs">
+        Reviewer confirmation (recorded with your name; the plan is not changed)
+      </Label>
+      <Textarea id={`resolve-${fingerprint}`} value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={1000} className="text-xs" placeholder="e.g. Confirmed: Unit_Price and Unit_Cost are the financial values to preserve." />
+      <Button
+        type="button"
+        size="sm"
+        className="h-7 text-xs"
+        disabled={busy || note.trim().length < 3}
+        onClick={() => {
+          setBusy(true);
+          void onResolve(fingerprint, note.trim()).finally(() => setBusy(false));
+        }}
+      >
+        {busy ? <Loader2 className="size-3 animate-spin" aria-hidden /> : null} Record and re-validate
+      </Button>
+    </div>
+  );
+}
+
+function Issues({
+  issues,
+  onSuggest,
+  onResolve,
+}: {
+  issues: ValidationIssue[];
+  onSuggest?: (text: string) => void;
+  onResolve?: (fingerprint: string, note: string) => Promise<void>;
+}) {
   if (!issues.length) return <p className="text-muted-foreground text-xs">None.</p>;
   return (
     <ul className="space-y-2 text-sm">
@@ -116,6 +184,7 @@ function Issues({ issues, onSuggest }: { issues: ValidationIssue[]; onSuggest?: 
               Use as revision instruction
             </Button>
           ) : null}
+          {onResolve ? <Resolve issue={i} onResolve={onResolve} /> : null}
         </li>
       ))}
     </ul>
@@ -127,10 +196,12 @@ export function ValidationWorkspace({
   pipelineId,
   version,
   onSuggest,
+  onValidated,
 }: {
   pipelineId: string;
   version: number;
   onSuggest?: (instruction: string) => void;
+  onValidated?: () => void;
 }) {
   const [data, setData] = useState<ValidationResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -155,10 +226,21 @@ export function ValidationWorkspace({
     setError(null);
     try {
       setData(await validateVersion(pipelineId, version, refresh));
+      onValidated?.();
     } catch (err) {
       setError(err);
     } finally {
       setRunning(false);
+    }
+  }
+
+  async function resolve(fingerprint: string, note: string) {
+    setError(null);
+    try {
+      await resolveFinding(pipelineId, version, fingerprint, note);
+      await run(true);
+    } catch (err) {
+      setError(err);
     }
   }
 
@@ -178,7 +260,7 @@ export function ValidationWorkspace({
           </CardTitle>
           <CardDescription>
             Checks requirements, cited policies, semantics and the compiled code (synthetic data only, no model call).
-            Readiness is not approval: approval and execution arrive in M6.
+            Readiness is not approval: approve and run the pipeline in the Execution section below.
           </CardDescription>
         </div>
         <Button type="button" size="sm" variant={data ? "outline" : "default"} onClick={() => run(Boolean(data))} disabled={running || loading}>
@@ -238,7 +320,13 @@ export function ValidationWorkspace({
               <h3 className="text-sm font-medium">Blocking issues ({blocking.length})</h3>
               <Issues issues={blocking} onSuggest={onSuggest} />
               <h3 className="text-sm font-medium">Needs review ({review.length})</h3>
-              <Issues issues={review} onSuggest={onSuggest} />
+              {review.length ? (
+                <p className="text-muted-foreground text-xs">
+                  {review.filter((i) => i.resolvable).length} can be confirmed by a reviewer (Confirm as reviewer);{" "}
+                  {review.filter((i) => !i.resolvable).length} need a revision of the plan. Blocking issues always need a revision.
+                </p>
+              ) : null}
+              <Issues issues={review} onSuggest={onSuggest} onResolve={resolve} />
             </section>
 
             <section className="space-y-2">

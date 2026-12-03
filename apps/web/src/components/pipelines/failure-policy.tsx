@@ -16,6 +16,7 @@ import {
   policyInfo,
   rejectionLimit,
   type FailurePolicyMode,
+  type FailurePolicySummary,
   type QualityPolicy,
 } from "@/lib/quality";
 
@@ -103,14 +104,32 @@ function PolicyFacts({
   bp,
   rows,
   id,
+  summary,
 }: {
   mode: string;
   bp: number | null;
   rows: number | null;
   id?: string;
+  /** Backend summary of a saved version; required for spec 1.0 (legacy ratio) counts. */
+  summary?: FailurePolicySummary | null;
 }) {
-  const threshold = mode === "reject_and_warn" || mode === "reject_and_fail_above_threshold";
-  const limit = threshold && bp != null && rows != null ? rejectionLimit(rows, bp) : null;
+  const legacy = mode === "legacy_max_ratio";
+  const threshold = legacy || mode === "reject_and_warn" || mode === "reject_and_fail_above_threshold";
+  // Spec 1.0 counts come from the backend (legacy float comparison), never from bp arithmetic.
+  const limit = legacy
+    ? (summary?.rejection_limit ?? null)
+    : threshold && bp != null && rows != null
+      ? rejectionLimit(rows, bp)
+      : null;
+  const thresholdText = legacy
+    ? bp != null
+      ? `${percentText(bp)}%`
+      : summary?.threshold_ratio != null
+        ? `${(summary.threshold_ratio * 100).toPrecision(6).replace(/\.?0+$/, "")}%`
+        : "Recorded ratio"
+    : bp != null
+      ? `${percentText(bp)}%`
+      : "?";
   return (
     <div id={id} className="space-y-2 text-xs">
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -123,7 +142,7 @@ function PolicyFacts({
         <div>
           <dt className="text-muted-foreground">Configured threshold</dt>
           <dd className="font-medium tabular-nums">
-            {threshold && bp != null ? `${percentText(bp)}%` : "No rejection limit"}
+            {threshold && (legacy || bp != null) ? thresholdText : "No rejection limit"}
           </dd>
         </div>
         <div>
@@ -144,7 +163,7 @@ function PolicyFacts({
                   ? `${(limit + 1).toLocaleString()} rejected rows`
                   : "Cannot be exceeded"
                 : threshold
-                  ? `> ${bp != null ? percentText(bp) : "?"}% of rows`
+                  ? `> ${thresholdText} of rows`
                   : "Never (rejection rate)"}
           </dd>
         </div>
@@ -154,8 +173,8 @@ function PolicyFacts({
         {rows != null
           ? "Counts use the currently profiled dataset; a run on different input recalculates them from its actual row count. "
           : ""}
-        These are configured limits, not a prediction of invalid rows. Actual rejected counts become
-        available when the pipeline runs (M6). An empty input or a run that rejects every row is
+        These are configured limits, not a prediction of invalid rows. Actual rejected counts are
+        reported by each managed execution in the Execution section. An empty input or a run that rejects every row is
         reported with a warning, never as an ordinary success.
       </p>
     </div>
@@ -209,7 +228,9 @@ export function FailurePolicySection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm">
           <span className="font-medium">{summary.label}</span>
-          {summary.threshold_basis_points != null ? ` — ${percentText(summary.threshold_basis_points)}%` : ""}
+          {summary.threshold_basis_points != null && summary.mode !== "legacy_max_ratio"
+            ? ` — ${percentText(summary.threshold_basis_points)}%`
+            : ""}
           {summary.mode === "legacy_max_ratio" && quality.max_rejected_ratio != null
             ? ` — fails above ${(quality.max_rejected_ratio * 100).toFixed(2)}% rejected (spec ${version.spec?.spec_version as string})`
             : ""}
@@ -239,7 +260,7 @@ export function FailurePolicySection({
           </div>
         </div>
       ) : (
-        <PolicyFacts mode={summary.mode} bp={summary.threshold_basis_points} rows={rows} />
+        <PolicyFacts mode={summary.mode} bp={summary.threshold_basis_points} rows={rows} summary={summary} />
       )}
     </section>
   );

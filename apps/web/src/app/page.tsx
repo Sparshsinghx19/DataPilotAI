@@ -37,7 +37,9 @@ export default function DashboardPage() {
                           <span className="bg-muted text-muted-foreground flex size-8 items-center justify-center rounded-md">
                             <Icon className="size-4" aria-hidden />
                           </span>
-                          <Badge variant="outline">Milestone {platformModule.milestone}</Badge>
+                          <Badge variant="outline">
+                            {platformModule.status === "available" ? "Available" : `Planned · Milestone ${platformModule.milestone}`}
+                          </Badge>
                         </div>
                         <CardTitle className="flex items-center gap-1.5">
                           {platformModule.label}

@@ -141,5 +141,8 @@ def assess(
         "unsupported_recommendations": unsupported,
         "targets": {t: (problems or ["supported"]) for t, problems in target_issues.items()},
         "assumptions": list(spec.assumptions),
-        "actual_results": "not available: execution arrives in M6",
+        "actual_results": (
+            "not part of validation (synthetic data only); "
+            "each approved execution records its actual results"
+        ),
     }

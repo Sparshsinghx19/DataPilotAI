@@ -65,7 +65,7 @@ export const platformModules: PlatformModule[] = [
     href: "/pipelines",
     label: "Pipeline Builder",
     icon: Workflow,
-    summary: "Describe a requirement, decide on evidence-backed recommendations, and compile a validated plan to code.",
+    summary: "Describe a requirement, decide on evidence-backed recommendations, validate the plan, then approve and run it or export the code.",
     status: "available",
     milestone: 3,
     capabilities: [
@@ -74,7 +74,7 @@ export const platformModules: PlatformModule[] = [
       "Deterministic validation of allowlisted operations and data quality policies",
       "Multi-target compilation to pandas, PostgreSQL SQL, PySpark and YAML",
       "Requirement, policy, semantic and synthetic validation with a readiness gate",
-      "Execution with recorded human approval arrives in M6",
+      "Managed pandas execution in an isolated sandbox after recorded human approval",
     ],
   },
   {

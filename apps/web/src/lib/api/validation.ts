@@ -45,6 +45,9 @@ export interface ValidationIssue {
   path: string | null;
   evidence: Record<string, unknown>;
   suggestion: string | null;
+  /** M6: stable id of the finding; `resolvable` review findings can be confirmed by a reviewer. */
+  fingerprint?: string;
+  resolvable?: boolean;
 }
 
 export interface SyntheticRun {
@@ -129,4 +132,30 @@ export async function getValidation(pipelineId: string, version: number, signal?
 
 export function listValidations(pipelineId: string, signal?: AbortSignal): Promise<{ items: ValidationHistoryItem[] }> {
   return apiRequest(`${base(pipelineId)}/validations`, { signal });
+}
+
+/** Counts that explain what a report still needs. Only `resolvable` review findings can be
+ * confirmed by a reviewer; every other review finding and every blocking issue needs a
+ * specification revision. Display only: the API enforces the gate. */
+export interface FindingBreakdown {
+  blocking: number;
+  review: number;
+  confirmable: number;
+  needsRevision: number;
+}
+
+export function findingBreakdown(issues: ValidationIssue[] | undefined | null): FindingBreakdown {
+  const list = issues ?? [];
+  const review = list.filter((i) => i.severity === "review");
+  const confirmable = review.filter((i) => i.resolvable).length;
+  return {
+    blocking: list.filter((i) => i.severity === "blocking").length,
+    review: review.length,
+    confirmable,
+    needsRevision: review.length - confirmable,
+  };
+}
+
+export function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
 }

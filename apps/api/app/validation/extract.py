@@ -83,6 +83,33 @@ _NO_NULLS = re.compile(
     r"(?:null|missing|empty|blank)\b",
     re.I,
 )
+# "Validate that A, B and C are not null" / "Check that A is non-null" / "Ensure A and B are
+# populated" / "Verify that A has no missing values": an imperative check without a modal.
+_VALIDATE_PRESENT = re.compile(
+    r"\b(?:validate|check|ensure|verify|confirm|make\s+sure|assert)\s+(?:that\s+)?"
+    r"(?P<w>[^.;]{1,200}?)\s+(?:(?:are|is|be|remain|stay)\s+(?:always\s+)?(?:not\s+(?:null|empty|"
+    r"missing|blank)|non-?null|non-?empty|never\s+(?:null|empty|missing|blank)|present|populated|"
+    r"provided)|(?:have|has|contain|contains)\s+no\s+(?:null|missing|empty|blank))\b",
+    re.I,
+)
+# A failure behaviour for a validation in the same or the previous sentence: "Fail the pipeline
+# if this validation fails", "otherwise fail the run", "stop the job when any of them is null".
+_FAIL_ON_INVALID = re.compile(
+    r"\b(?:fail|stop|abort|halt)\w*\s+(?:the\s+)?(?:whole\s+|entire\s+)?"
+    r"(?:pipeline|run|job|execution|process)\b[^.;]{0,20}?\b(?:if|when|whenever|should|on)\b"
+    r"(?P<cond>[^.;]{0,80})",
+    re.I,
+)
+_OTHERWISE_FAIL = re.compile(
+    r"\botherwise,?\s+(?:fail|stop|abort|halt)\w*\s+(?:the\s+)?(?:pipeline|run|job|execution)\b",
+    re.I,
+)
+# The condition refers back to a validation rather than introducing a new rule.
+_BACK_REFERENCE = re.compile(
+    r"\b(?:(?:this|that|the|these|those|such|any)\s+(?:validation|check|rule)s?|it|they|"
+    r"any\s+of\s+(?:them|these|those))\b",
+    re.I,
+)
 # "Quantity must be greater than or equal to zero" / "Price must be greater than 0".
 _CMP_MUST = re.compile(
     rf"(?P<w>[^.;]{{0,160}}?)\b(?:must|should|shall)\s+(?:always\s+)?be\s+(?P<op>greater\s+than\s+or\s+"
@@ -103,6 +130,64 @@ _PRESERVE_VERB = re.compile(
     re.I,
 )
 _VALUE_WORDS = re.compile(r"\b(?:values?|amounts?|figures?|prices?|numbers?|precision)\b", re.I)
+_REMAINING = re.compile(
+    r"\b(?:all|every|any|each)\s+(?:the\s+)?(?:other|remaining)\b|\b(?:the\s+)?(?:rest|remainder)\s+of\b"
+    r"|\b(?:other|remaining)\s+(?:values?|columns?|fields?|data)\b",
+    re.I,
+)
+# "Preserve the existing deduplication and non-null validation steps exactly": a revision that
+# refers to operations of the previous version (checked against that immutable version).
+_PRESERVE_STEPS = re.compile(
+    r"\b(?:preserve|keep|retain|leave|maintain)\s+(?:all\s+)?(?:of\s+)?(?:the\s+)?"
+    r"(?:existing|current|previous|original|earlier)\s+(?P<w>[^.;]{0,120}?)\s*"
+    r"(?:steps?|operations?|transformations?|validations?|checks?)?\s*"
+    r"(?:exactly|unchanged|intact|as\s+(?:they|it)\s+(?:are|is|were|was)|as[\s-]is)\b",
+    re.I,
+)
+# Words naming an operation of the pipeline specification.
+_STEP_WORDS: tuple[tuple[str, str], ...] = (
+    (r"dedup\w*|duplicates?", "remove_duplicates"),
+    (
+        r"non[\s-]?null|not[\s-]null|null\s+(?:checks?|validations?)|missing[\s-]value\s+(?:checks?|"
+        r"validations?)|required[\s-]value",
+        "validate_not_null",
+    ),
+    (r"ranges?", "validate_range"),
+    (r"uniqueness|unique", "validate_unique"),
+    (r"allowed[\s-]values?", "validate_allowed_values"),
+    (r"casts?|type\s+conversions?|conversions?", "cast_types"),
+    (r"filters?|filtering", "filter_rows"),
+    (r"trim\w*", "trim_whitespace"),
+    (r"renam\w*", "rename_columns"),
+    (r"(?:column\s+)?selection|select\w*", "select_columns"),
+    (r"fill\w*|imputation|missing[\s-]value\s+handling", "handle_missing"),
+)
+# "Place select_columns after deduplication and non-null validation" / "Run the cast before
+# the range check": a relative order between operations.
+_STEP_ORDER = re.compile(
+    r"\b(?:place|put|run|apply|perform|position|do|execute)\s+(?:the\s+)?(?P<a>[^.;]{1,60}?)\s+"
+    r"(?P<rel>after|before|following|prior\s+to)\s+(?:the\s+)?(?P<b>[^.;]{1,120})",
+    re.I,
+)
+
+
+_NO_OTHER_CHANGES = re.compile(
+    r"\b(?:do\s+not|don't|never|must\s+not)\s+(?:(?:introduce|add|remove|delete|modify|change|"
+    r"alter)\b[\s,]*(?:or\s+|and\s+)?)+(?:any\s+)?(?:other|additional|further)\s+"
+    r"(?:transformations?|steps?|operations?)\b",
+    re.I,
+)
+
+
+def step_ops(window: str) -> list[str]:
+    """Specification operations named in a window ("deduplication and non-null validation")."""
+    ops = [op for _, op in _STEP_WORDS if op in window]  # literal op names first
+    for pattern, op in _STEP_WORDS:
+        if op not in ops and re.search(rf"\b(?:{pattern})\b", window, re.I):
+            ops.append(op)
+    return ops
+
+
 _ROW_NOUNS = re.compile(r"\b(?:records?|rows?|entries|transactions?)\b", re.I)
 _FINANCIAL = re.compile(
     r"\b(?:financial|monetary|currency|money|price|pricing|revenue|cost)\b", re.I
@@ -364,11 +449,13 @@ class Extractor:
         source: Source,
         source_ref: str | None = None,
         policy: bool = False,
+        namespace: str | None = None,
     ) -> None:
         self.types = dict(columns)
         self.names = [n for n, _ in columns]
         self.source = source
         self.source_ref = source_ref
+        self.namespace = namespace
         self.policy = policy
         self.out: list[Constraint] = []
 
@@ -444,11 +531,20 @@ class Extractor:
             for c in self.out
         ):
             return
-        prefix = {"policy": "POL", "decision": "DEC", "baseline": "BASE"}.get(self.source, "REQ")
-        suffix = f"-{self.source_ref}" if self.source_ref else ""
+        # The id names one constraint within one extracted text. Callers that extract several
+        # texts into one report pass a distinct ``namespace`` per text (validator 1.2.2), so
+        # constraints from different texts never share an id; ``source``/``source_ref`` keep
+        # the provenance separately.
+        if self.namespace:
+            stem = self.namespace
+        else:
+            prefix = {"policy": "POL", "decision": "DEC", "baseline": "BASE"}.get(
+                self.source, "REQ"
+            )
+            stem = f"{prefix}-{self.source_ref}" if self.source_ref else prefix
         self.out.append(
             Constraint(
-                id=f"{prefix}{suffix}-{len(self.out) + 1}",
+                id=f"{stem}-{len(self.out) + 1}",
                 kind=kind,
                 columns=columns,
                 params=params,
@@ -473,9 +569,25 @@ class Extractor:
 
     def run(self, text: str) -> list[Constraint]:
         drops, keeps = explicit_columns(text[:MAX_TEXT], _Snap(self.names))  # type: ignore[arg-type]
+        previous: list[int] = []  # not_null rules of the previous sentence
         for sentence in sentences(text):
             before = len(self.out)
+            if previous and _fail_on_invalid(sentence) and not self.cols(sentence):
+                # "Validate that A and B are not null. Fail the pipeline if this validation
+                # fails.": the failure behaviour belongs to the previous sentence's rules.
+                for i in previous:
+                    rule = self.out[i]
+                    self.out[i] = rule.model_copy(
+                        update={"params": {**rule.params, "action": "fail"}}
+                    )
+                previous = []
+                continue
             self._sentence(sentence)
+            previous = [
+                i
+                for i in range(before, len(self.out))
+                if self.out[i].kind == "not_null" and self.out[i].params.get("action") == "reject"
+            ]
             if self.policy:
                 self._prohibit(sentence)
             mentioned = {n for n in drops + keeps if n.lower() in sentence.lower()}
@@ -487,6 +599,12 @@ class Extractor:
                 self.add("drop_column", _clause(text, c), [c])
         for c in keeps:
             self.add("keep_column", _clause(text, c), [c])
+        named = step_ops(text)  # operations this text asks to add or change
+        for i, rule in enumerate(self.out):
+            if rule.kind == "preserve_steps" and rule.params.get("others"):
+                self.out[i] = rule.model_copy(
+                    update={"params": {**rule.params, "except": [*named]}}
+                )
         return self.out
 
     def _sentence(self, s: str) -> None:
@@ -528,6 +646,10 @@ class Extractor:
         for m in _NO_NULLS.finditer(s):
             for c in self.subject(m.group("w")):
                 self.add("not_null", s, [c], action="reject")
+        fail = _fail_on_invalid(s)
+        for m in _VALIDATE_PRESENT.finditer(s):
+            for c in self.cols(m.group("w")):
+                self.add("not_null", s, [c], action="fail" if fail else "reject")
 
     def _ranges(self, s: str) -> None:
         for m in _NEG_MUST.finditer(s):
@@ -645,6 +767,32 @@ class Extractor:
 
     def _preserve(self, s: str) -> None:
         """Retention and preservation statements: column presence, unmodified values, records."""
+        for m in _PRESERVE_STEPS.finditer(s):
+            window = m.group("w")
+            if re.search(r"\b(?:all|every)\b", m.group(0), re.I) and not window.strip():
+                ops = ["*"]
+            else:
+                ops = step_ops(m.group(0))
+            if ops:
+                self.add("preserve_steps", s, [], ops=ops)
+                return
+        if self.source == "instruction" and _NO_OTHER_CHANGES.search(s):
+            # A revision that freezes everything it does not name: compared with the earlier
+            # version, except operations this instruction itself names (set in run()).
+            self.add("preserve_steps", s, [], ops=["*"], others=True)
+            return
+        for m in _STEP_ORDER.finditer(s):
+            subject, others = step_ops(m.group("a")), step_ops(m.group("b"))
+            if len(subject) == 1 and others and subject[0] not in others:
+                relation = m.group("rel").lower()
+                self.add(
+                    "step_order",
+                    s,
+                    [],
+                    op=subject[0],
+                    relation="after" if relation in {"after", "following"} else "before",
+                    others=others,
+                )
         for m in _RETAIN.finditer(s):
             window, rest = m.group("w"), m.group("rest")
             if _VALUE_WORDS.search(window) or m.group("verb").lower() in {
@@ -686,6 +834,18 @@ class Extractor:
                     [],
                     ambiguity="no column could be identified as financial",
                 )
+        elif _REMAINING.search(window):
+            # "Preserve all other values": the scope is the schema minus what the requirements
+            # explicitly change or remove, resolved by the engine (engine.resolve_remaining).
+            # Unresolved, it stays ambiguous and needs review.
+            self.add(
+                "preserve_values",
+                s,
+                [],
+                scope="remaining",
+                ambiguity="the remaining values could not be derived from the schema and the "
+                "requested changes",
+            )
         else:
             self.add("preserve_values", s, [], ambiguity="the values to preserve are not named")
 
@@ -782,6 +942,23 @@ class Extractor:
                 self.add("prohibited_column", s, [c])
 
 
+def _fail_on_invalid(sentence: str) -> bool:
+    """A conditional run failure tied to a validation (never a percentage threshold, which is
+    the pipeline-level failure policy)."""
+    if _FAIL_PCT.search(sentence):
+        return False
+    if _OTHERWISE_FAIL.search(sentence):
+        return True
+    m = _FAIL_ON_INVALID.search(sentence)
+    if not m:
+        return False
+    cond = m.group("cond")
+    return bool(
+        _BACK_REFERENCE.search(cond)
+        or re.search(r"\b(?:null|missing|empty|blank|invalid|fails?|violat\w*)\b", cond, re.I)
+    )
+
+
 def _row_scope(sentence: str) -> str:
     return "valid" if re.search(r"\bvalid\b", sentence, re.I) else "all"
 
@@ -800,7 +977,10 @@ def extract(
     source: Source,
     source_ref: str | None = None,
     policy: bool = False,
+    namespace: str | None = None,
 ) -> list[Constraint]:
     if not text or not text.strip():
         return []
-    return Extractor(columns, source=source, source_ref=source_ref, policy=policy).run(text)
+    return Extractor(
+        columns, source=source, source_ref=source_ref, policy=policy, namespace=namespace
+    ).run(text)

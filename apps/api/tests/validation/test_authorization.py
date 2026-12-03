@@ -437,3 +437,32 @@ def test_filter_on_values_the_text_states_is_kept_without_a_column_name() -> Non
     kept, findings = authorization.withhold(list(make_spec(cols, doc).steps), snap, allowed)
     assert [s.id for s in kept] == ["eu"]
     assert len(findings) == 1
+
+
+def test_rejected_decision_summary_is_not_a_requirement() -> None:
+    """The validator reads clarification answers as requirement text, but a rejected
+    recommendation is only a rejected_operation directive (M6 live run, Scenario A)."""
+    from app.services.validation import clarification_texts
+
+    assumptions = [
+        "Your choice: Accepted: Cast to date, reject unparseable rows "
+        "(Convert Sale_Date to a date).",
+        "Your choice: Rejected: Enforce Discount between 0 and 1 (kept as is).",
+        "Your instruction: keep Discount as provided.",
+        "No database connections are registered.",
+    ]
+    texts = clarification_texts(assumptions)
+    assert texts == [
+        "Accepted: Cast to date, reject unparseable rows (Convert Sale_Date to a date).",
+        "keep Discount as provided.",
+    ]
+    cols = [(n, t) for n, t in SALES]
+    rejected = extract(
+        "Rejected: Enforce Discount between 0 and 1 (kept as is).", cols, source="clarification"
+    )
+    assert any(c.kind == "range" for c in rejected)  # why the text must never reach extraction
+    assert not any(
+        c.kind == "range" for t in texts for c in extract(t, cols, source="clarification")
+    )
+    assert clarify.is_decision_summary("Rejected: Enforce Discount between 0 and 1 (kept as is).")
+    assert not clarify.is_decision_summary("Drop rows with missing values in Region.")

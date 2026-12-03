@@ -817,7 +817,10 @@ class PipelinePlanner:
         texts += [s.content for s in sources]
         protected = {s["id"] for s in data.all_directives().accepted_steps}
         if resolution is not None:
-            texts += [*resolution.notes, *resolution.summary]
+            # Decision summaries are not authorizing text (see clarify.is_decision_summary):
+            # accepted decision steps are protected below; drops are applied by code.
+            texts += [*resolution.notes]
+            texts += [s for s in resolution.summary if not clarify.is_decision_summary(s)]
             protected |= {s["id"] for s in resolution.pre_steps}
         protected |= {"clarified_keep_columns"}
         return authorization.scope(

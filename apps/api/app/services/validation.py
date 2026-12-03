@@ -1,7 +1,7 @@
 """Validation and readiness use cases (Milestone 5).
 
 Workspace-scoped; only valid, hash-verified versions are validated (``spec_for_compilation``).
-CPU work and the synthetic subprocess runs happen in a worker thread behind a bounded,
+CPU work and the sandboxed synthetic runs (M6) happen in a worker thread behind a bounded,
 non-blocking semaphore (503 ``validation_busy`` when saturated), never on the event loop. No
 model call is made. Reports are immutable and bound to the spec hash, validator version,
 compiler version and policy-context digest; a report whose bindings differ from the current
@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -23,9 +24,12 @@ from app.compiler.analysis import COMPILER_VERSION, snapshot_of
 from app.core.config import Settings
 from app.core.context import WorkspaceContext
 from app.core.errors import AppError
+from app.execution.sandbox import Limits, create_sandbox
 from app.models.artifact import PipelineArtifact
+from app.models.execution import PipelineReviewResolution
 from app.models.pipeline import PipelineVersion
 from app.models.validation import PipelineValidationReport
+from app.pipelines.clarify import DECISION_REJECTED
 from app.services import pipelines
 from app.validation import VALIDATOR_VERSION, engine, synthetic
 
@@ -39,6 +43,20 @@ def _semaphore(size: int) -> threading.BoundedSemaphore:
         if size not in _SEMAPHORES:
             _SEMAPHORES[size] = threading.BoundedSemaphore(size)
         return _SEMAPHORES[size]
+
+
+def clarification_texts(assumptions: list[str]) -> list[str]:
+    """The user's clarification answers as requirement text. A rejected recommendation is a
+    ``rejected_operation`` directive, never a requirement: its summary ("Rejected: Enforce
+    Discount between 0 and 1 (kept as is).") must not be extracted as a range rule."""
+    out: list[str] = []
+    for a in assumptions:
+        if not a.startswith(("Your choice:", "Your instruction:")):
+            continue
+        text = a.split(":", 1)[1].strip()
+        if not text.startswith(DECISION_REJECTED):
+            out.append(text)
+    return out
 
 
 async def _history(
@@ -97,13 +115,40 @@ async def _current(
     compilable = await pipelines.spec_for_compilation(session, ctx, pipeline_id, version)
     row = await pipelines._version_row(session, ctx, pipeline_id, version)
     assert row is not None  # noqa: S101 - spec_for_compilation found it
+    resolutions = await resolutions_for(session, ctx, row.id)
     current = {
         "spec_hash": compilable.spec_hash,
         "validator_version": VALIDATOR_VERSION,
         "compiler_version": COMPILER_VERSION,
-        "policy_context_hash": engine.policy_context_hash(compilable.spec, row.policy_notes or []),
+        "policy_context_hash": engine.policy_context_hash(
+            compilable.spec, row.policy_notes or [], list(resolutions)
+        ),
     }
     return compilable, row, current
+
+
+async def resolutions_for(
+    session: AsyncSession, ctx: WorkspaceContext, version_id: UUID
+) -> dict[str, dict[str, Any]]:
+    """Reviewer resolutions recorded for a version (fingerprint -> audit record, M6)."""
+    rows = await session.scalars(
+        select(PipelineReviewResolution)
+        .where(
+            PipelineReviewResolution.workspace_id == ctx.workspace_id,
+            PipelineReviewResolution.pipeline_version_id == version_id,
+        )
+        .order_by(PipelineReviewResolution.created_at)
+    )
+    return {
+        r.fingerprint: {
+            "id": str(r.id),
+            "code": r.code,
+            "reviewer_user_id": str(r.reviewer_user_id) if r.reviewer_user_id else None,
+            "note": r.note,
+            "decided_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    }
 
 
 async def validate_version(
@@ -151,11 +196,7 @@ async def validate_version(
         requires_review=row.requires_review,
         requirement=row.requirement,
         instructions=[v.revision_instruction for v in history if v.revision_instruction],
-        clarification=[
-            a.split(":", 1)[1].strip()
-            for a in spec.assumptions
-            if a.startswith(("Your choice:", "Your instruction:"))
-        ],
+        clarification=clarification_texts(spec.assumptions),
         planning=row.planning or {},
         policy_notes=list(row.policy_notes or []),
         dataset_snapshot={**(row.dataset_snapshot or {}), "kind": row.source_kind},
@@ -163,6 +204,8 @@ async def validate_version(
         if baseline is not None and baseline.version < version
         else None,
         snapshot=snapshot_of(spec),
+        resolutions=await resolutions_for(session, ctx, row.id),
+        revision_instruction=row.revision_instruction,
     )
     await session.commit()  # no transaction held during the bounded validation work
     gate = _semaphore(settings.validation_max_concurrent)
@@ -173,7 +216,14 @@ async def validate_version(
             status_code=503,
         )
     try:
-        prepared = await asyncio.to_thread(engine.prepare, data)
+        prepared = await asyncio.to_thread(
+            partial(
+                engine.prepare,
+                data,
+                sandbox=create_sandbox(settings),
+                limits=Limits.from_settings(settings),
+            )
+        )
         sql_run = None
         if prepared.fixtures:
             dsn = (

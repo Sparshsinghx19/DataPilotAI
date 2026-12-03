@@ -142,6 +142,36 @@ describe("FailurePolicySection", () => {
     });
     expect(onRevised).toHaveBeenCalled();
   });
+
+  it("shows a historical spec 1.0 ratio with the backend's legacy counts", () => {
+    const legacy: PipelineVersion = {
+      ...base,
+      spec: { spec_version: "1.0", quality: { max_rejected_ratio: 0.05, rejected_rows_output: true } },
+      failure_policy: {
+        mode: "legacy_max_ratio",
+        label: "Fail above rejected-row ratio (spec 1.0)",
+        threshold_basis_points: 500,
+        threshold_ratio: 0.05,
+        rows_basis: 1000,
+        rejection_limit: 50,
+        triggered_at: 51,
+      },
+    };
+    render(<FailurePolicySection version={legacy} />);
+    const facts = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
+    expect(facts("Input records")).toBe("1,000");
+    expect(facts("Configured threshold")).toBe("5%");
+    expect(facts("Permitted rejected rows")).toBe("50");
+    expect(facts("Failure at")).toBe("51 rejected rows");
+    expect(screen.queryByText("No rejection limit")).toBeNull();
+  });
+
+  it("keeps reject-and-continue without a limit", () => {
+    render(<FailurePolicySection version={base} />);
+    const facts = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
+    expect(facts("Configured threshold")).toBe("No rejection limit");
+    expect(facts("Failure at")).toBe("Never (rejection rate)");
+  });
 });
 
 describe("planning metrics", () => {
