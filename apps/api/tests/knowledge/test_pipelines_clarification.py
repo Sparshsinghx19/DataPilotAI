@@ -300,6 +300,38 @@ def test_early_select_columns_is_moved_deterministically(h: Harness) -> None:
     assert any(f["code"] == "select_columns_moved" for f in version["findings"])
 
 
+def test_identical_consecutive_projection_is_removed_from_new_plans(h: Harness) -> None:
+    """Observed: the model added a second select_columns identical to the first one only to
+    "name" the output. The no-op projection is removed deterministically; the first stays."""
+    model = json.loads(plan_json(policy_requirements=[]))
+    keep = {"columns": ["Product_ID", "Region", "Sales_Amount"]}
+    model["steps"] = [
+        {"id": "amount_ok", "op": "validate_range", "params": {"column": "Sales_Amount", "min": 0}},
+        {"id": "pick", "op": "select_columns", "params": keep},
+        {"id": "output_named", "op": "select_columns", "params": keep},
+    ]
+    h.llm.queue(json.dumps(model))
+    version = _plan(
+        h, "reject negative Sales_Amount and keep Product_ID, Region and Sales_Amount"
+    ).json()["version"]
+    assert version["status"] == "valid"
+    assert [s["id"] for s in version["spec"]["steps"]] == ["amount_ok", "pick"]
+    removed = [f for f in version["findings"] if f["code"] == "redundant_step_removed"]
+    assert [f["path"] for f in removed] == ["steps.output_named"]
+
+
+def test_projection_that_reorders_or_narrows_is_kept(h: Harness) -> None:
+    model = json.loads(plan_json(policy_requirements=[]))
+    model["steps"] = [
+        {"id": "pick", "op": "select_columns", "params": {"columns": ["Product_ID", "Region"]}},
+        {"id": "order", "op": "select_columns", "params": {"columns": ["Region", "Product_ID"]}},
+    ]
+    h.llm.queue(json.dumps(model))
+    version = _plan(h, "keep Product_ID and Region, with Region first").json()["version"]
+    assert [s["id"] for s in version["spec"]["steps"]] == ["pick", "order"]
+    assert not any(f["code"] == "redundant_step_removed" for f in version["findings"])
+
+
 def test_grouped_feedback_reports_root_cause_once(h: Harness) -> None:
     model = json.loads(plan_json(policy_requirements=[]))
     model["steps"] = [

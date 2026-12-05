@@ -534,3 +534,18 @@ def test_candidates_detect_newer_data_but_never_bind_it(h: Harness) -> None:
     assert h.client.get(f"{API}/schedules/{s['id']}").json()["dataset_id"] == ds
     rows = _db(h, lambda c_: c_.execute(select(PipelineExecution))).all()
     assert rows == []
+
+
+def test_schema_change_history_distinguishes_no_history_from_no_change(h: Harness) -> None:
+    pid, ds = _ready_with(h, REJECTING_CSV)
+    url = f"{API}/operations/schema-changes"
+    empty = h.client.get(url, params={"pipeline_id": pid}).json()
+    assert empty == {"comparisons": 0, "runs_observed": 0, "changes": []}
+    _succeed(h, pid, ds)
+    one = h.client.get(url, params={"pipeline_id": pid}).json()
+    assert one["comparisons"] == 0  # a single run has nothing to be compared with
+    assert one["runs_observed"] == 1
+    _succeed(h, pid, ds)
+    two = h.client.get(url, params={"pipeline_id": pid}).json()
+    assert two["comparisons"] == 1
+    assert two["changes"] == []  # same approved input: compared, and nothing changed

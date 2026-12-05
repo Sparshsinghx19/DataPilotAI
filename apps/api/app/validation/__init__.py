@@ -7,4 +7,4 @@ impact analysis (``impact``) and the readiness gate (``engine``). No model calls
 LLM proposes plans; this package only checks them.
 """
 
-VALIDATOR_VERSION = "1.3.0"
+VALIDATOR_VERSION = "1.4.0"

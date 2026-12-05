@@ -268,9 +268,11 @@ async def schema_compare(
 
 async def recent_schema_changes(
     session: AsyncSession, ctx: WorkspaceContext, *, pipeline_id: UUID | None, limit: int = 10
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """Input schema changes between consecutive runs of the same pipeline, from the schemas the
-    approvals recorded (kept even when a dataset is later deleted)."""
+    approvals recorded (kept even when a dataset is later deleted). ``comparisons`` counts the
+    consecutive pairs that could be compared, so "no changes" (comparisons > 0) is never
+    confused with "not enough history" (comparisons == 0)."""
     scope = [PipelineExecution.workspace_id == ctx.workspace_id]
     if pipeline_id:
         scope.append(PipelineExecution.pipeline_id == pipeline_id)
@@ -293,9 +295,12 @@ async def recent_schema_changes(
     ).all()
     last: dict[UUID, tuple[Any, ...]] = {}
     changes: list[dict[str, Any]] = []
+    comparisons = 0
     for row in reversed(rows):
         execution_id, pid, created, checksum, binding, name = row
         prev = last.get(pid)
+        if prev is not None:
+            comparisons += 1
         if prev is not None and prev[3] != checksum:
             diff = compare_schemas(
                 (prev[4] or {}).get("actual") or [], (binding or {}).get("actual") or []
@@ -314,7 +319,11 @@ async def recent_schema_changes(
                     }
                 )
         last[pid] = row
-    return changes[::-1][:limit]
+    return {
+        "comparisons": comparisons,
+        "runs_observed": len(rows),
+        "changes": changes[::-1][:limit],
+    }
 
 
 async def candidates(

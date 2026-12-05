@@ -287,7 +287,7 @@ async def quality_endpoint(
 )
 async def schema_changes_endpoint(
     session: DbSessionDep, ctx: WorkspaceDep, pipeline_id: UUID | None = None
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     return await quality.recent_schema_changes(session, ctx, pipeline_id=pipeline_id)
 
 

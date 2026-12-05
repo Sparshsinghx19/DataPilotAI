@@ -1102,6 +1102,149 @@ def _decision_op(c: Constraint, plan: Plan) -> CoverageItem:
     return _item(c, "violated", f"The accepted '{op}' is missing.", [], "decision_not_represented")
 
 
+_ON_ERROR = {
+    "reject_row": "reject the record",
+    "set_null": "set the value to null",
+    "fail_pipeline": "fail the run",
+}
+
+
+def _cast_on_error(c: Constraint, plan: Plan) -> CoverageItem:
+    """The conversion of the column must treat values it cannot convert as stated. Only the
+    cast step's own ``on_error`` counts: the pipeline-level failure policy decides whether a run
+    with rejections succeeds, never whether an invalid value is rejected."""
+    col, want = c.columns[0], c.params["on_error"]
+    steps = plan.touching(col, CastTypesStep)
+    if not steps:
+        return _item(
+            c,
+            "not_verifiable",
+            f"No step converts {col}, so the plan never decides which of its values are invalid; "
+            "a reviewer must confirm how invalid values are handled.",
+            [],
+            "invalid_values_undefined",
+            f"Cast {col} with on_error={want}.",
+        )
+    wrong = [ctx for ctx in steps if ctx.step.params.on_error != want]
+    if wrong:
+        got = wrong[0].step.params.on_error
+        return _item(
+            c,
+            "violated",
+            f"Invalid {col} values must {_ON_ERROR[want]}, but {wrong[0].step.id} handles them "
+            f"with {got} ({_ON_ERROR[got]}).",
+            [ctx.step.id for ctx in wrong],
+            "incorrect_failure_behaviour",
+            f"Set on_error={want} on the cast of {col}.",
+        )
+    return _item(
+        c,
+        "satisfied",
+        f"Invalid {col} values {_ON_ERROR[want].replace('the record', 'their record')} "
+        f"(on_error={want}).",
+        [ctx.step.id for ctx in steps],
+    )
+
+
+_OP_LABELS = {
+    "handle_missing": "imputation",
+    "filter_rows": "filtering",
+    "remove_duplicates": "deduplication",
+    "trim_whitespace": "trimming",
+    "rename_columns": "renaming",
+}
+
+
+def _explained(ctx: StepContext, plan: Plan) -> bool:
+    """Whether a step is backed by a requirement, decision or policy rule (``plan.traced`` /
+    ``plan.authorized``, set by the engine before this check), or provably changes nothing."""
+    step = ctx.step
+    inputs = [n for n, _ in plan.analysis.input_columns]
+    if isinstance(step, SelectColumnsStep):
+        if list(ctx.before) == list(ctx.after):
+            return True  # keeps every column in order: no data change (redundancy is reported)
+        if ("select_columns", "*") in plan.authorized:
+            return True
+        dropped = set(ctx.before) - set(ctx.after)
+        sources = {n for n in inputs if plan.alias(n, ctx.index) in dropped}
+        return len(sources) == len(dropped) and all(
+            ("select_columns", n) in plan.authorized for n in sources
+        )
+    traced = plan.traced.get(step.id)
+    if traced is None:
+        return False
+    if "*" in traced:
+        return True
+    cols = _step_columns(step)
+    acted = {n for n in inputs if plan.alias(n, ctx.index) in cols}
+    return bool(acted) and acted <= traced
+
+
+def _prohibited_operation(c: Constraint, plan: Plan) -> CoverageItem:
+    ops = list(c.params.get("ops") or [])
+    others = bool(c.params.get("others"))
+    present: list[str] = []
+    conflicting: list[str] = []
+    unexplained: list[str] = []
+    for ctx in plan.analysis.steps:
+        step = ctx.step
+        if step.op in ops:
+            (conflicting if _explained(ctx, plan) else present).append(f"{step.id} ({step.op})")
+        elif others and not _explained(ctx, plan):
+            unexplained.append(f"{step.id} ({step.op})")
+    labels = [_OP_LABELS.get(o, o) for o in ops]
+    named = " or ".join([", ".join(labels[:-1]), labels[-1]] if len(labels) > 1 else labels)
+    scope = " and ".join(x for x in (named, "unrequested transformations" if others else "") if x)
+    if present or unexplained:
+        found = present + unexplained
+        return _item(
+            c,
+            "violated",
+            f"The requirement prohibits {scope}, but the plan contains " + "; ".join(found) + ".",
+            [f.split(" ")[0] for f in found],
+            "prohibited_operation_present",
+            "Remove the prohibited or unrequested steps.",
+        )
+    if conflicting:
+        return _item(
+            c,
+            "ambiguous",
+            f"The requirement prohibits {scope}, but another rule asks for "
+            + "; ".join(conflicting)
+            + ". A reviewer must decide which applies.",
+            [f.split(" ")[0] for f in conflicting],
+            "conflicting_requirements",
+        )
+    parts = [f"no {named} step" if named else "", "every step is backed by a requirement, "
+             "decision or policy" if others else ""]  # fmt: skip
+    text = "; ".join(p for p in parts if p)
+    return _item(c, "satisfied", text[0].upper() + text[1:] + ".")
+
+
+def _output_name(c: Constraint, plan: Plan) -> CoverageItem:
+    want = str(c.params["name"])
+    output = plan.spec.output
+    got = getattr(output, "dataset_name", None) or getattr(output, "table", None)
+    if not got:
+        return _item(
+            c,
+            "not_verifiable",
+            f"The output must be named {want}, but this destination type has no name to check.",
+            ["output"],
+        )
+    norm = want.lower().removesuffix(".csv")
+    if str(got).lower().removesuffix(".csv") == norm:
+        return _item(c, "satisfied", f"The output is saved as {got}.", ["output"])
+    return _item(
+        c,
+        "violated",
+        f"The output must be saved as {want}, but the plan saves it as {got}.",
+        ["output"],
+        "incorrect_output_name",
+        f"Name the output {want}.",
+    )
+
+
 _HANDLERS = {
     "cast": _cast,
     "not_null": _not_null,
@@ -1124,4 +1267,7 @@ _HANDLERS = {
     "preserve_steps": _preserve_steps,
     "step_order": _step_order,
     "preserve_rows": _preserve_rows,
+    "cast_on_error": _cast_on_error,
+    "prohibited_operation": _prohibited_operation,
+    "output_name": _output_name,
 }

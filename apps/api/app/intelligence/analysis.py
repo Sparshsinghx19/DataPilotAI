@@ -313,73 +313,24 @@ def _string_column(
             suggested_action="Normalise letter case (not an allowlisted operation yet).",
         )
     as_list = values.tolist()
-    iso_dates = sum(1 for v in as_list if _ISO_DATE.match(v))
-    iso_ts = sum(1 for v in as_list if _ISO_TS.match(v))
-    other = sum(1 for v in as_list if _OTHER_DATE.match(v))
-    if iso_dates / nonnull >= 0.95 or iso_ts / nonnull >= 0.95:
-        is_ts = iso_ts > iso_dates
-        fmt = "%Y-%m-%d %H:%M:%S" if is_ts else "%Y-%m-%d"
-        candidates = [v.replace("T", " ").split(".")[0] for v in as_list] if is_ts else as_list
-        parsed = pd.to_datetime(pd.Series(candidates, dtype=object), format=fmt, errors="coerce")
-        valid = int(parsed.notna().sum())
-        years = parsed.dropna().dt.year
-        suspicious = int(((years < 1900) | (years > 2100)).sum())
-        ctx.semantic[name] = ("timestamp_text" if is_ts else "date_text", "record_verified")
-        ctx.add(
-            id=f"semantic:{name}",
-            kind="semantic_type",
-            title=f"{name} holds ISO {'timestamps' if is_ts else 'dates'} stored as text",
-            columns=[name],
-            basis="record_verified",
-            severity="medium",
-            confidence="high" if valid == nonnull else "medium",
-            evidence=[
-                Evidence(label="values parsing as ISO-8601", value=valid),
-                Evidence(label="non-null values checked", value=nonnull),
-                Evidence(label="unparseable values", value=nonnull - valid),
-            ],
-            coverage=ctx.sample_coverage(),
-            limitations=ctx.sample_limits(),
-            suggested_action=f"Cast to {'timestamp' if is_ts else 'date'}.",
-            details={
-                "semantic": "timestamp_text" if is_ts else "date_text",
-                "unparseable": nonnull - valid,
-            },
-        )
-        if suspicious:
-            ctx.add(
-                id=f"suspicious_dates:{name}",
-                kind="suspicious_dates",
-                title=f"{name} has dates outside 1900-2100",
-                columns=[name],
-                basis="record_verified",
-                severity="medium",
-                confidence="high",
-                evidence=[Evidence(label="dates outside 1900-2100", value=suspicious)],
-                coverage=ctx.sample_coverage(),
-                limitations=ctx.sample_limits(),
-                suggested_action="Inspect the source; possibly placeholder dates.",
-            )
+    profile = _date_profile(as_list)
+    iso_shaped = profile["iso_date"] + profile["iso_ts"]
+    if iso_shaped / nonnull >= 0.95:
+        _iso_date_column(ctx, name, as_list, nonnull, profile)
         return
-    if other / nonnull >= 0.95:
-        ctx.semantic[name] = ("date_text", "record_verified")
-        ctx.add(
-            id=f"non_iso_dates:{name}",
-            kind="non_iso_dates",
-            title=f"{name} holds dates in a non-ISO format",
-            columns=[name],
-            basis="record_verified",
-            severity="medium",
-            confidence="medium",
-            evidence=[Evidence(label="values matching d/m/y-style patterns", value=other)],
-            coverage=ctx.sample_coverage(),
-            limitations=[
-                *ctx.sample_limits(),
-                "Day/month order cannot be determined from the pattern alone.",
-            ],
-            suggested_action="Convert to ISO-8601 upstream; PipelineSpec casts parse ISO dates "
-            "only.",
-        )
+    if profile["other_format"] / nonnull >= 0.95:
+        _non_iso_date_column(ctx, name, nonnull, profile, partial=False)
+        return
+    valid = profile["valid_iso"]
+    if valid >= PARTIAL_DATE_MIN_VALUES and valid / nonnull >= PARTIAL_DATE_MIN_SHARE:
+        _partial_date_column(ctx, name, nonnull, profile, tokens)
+        return
+    shaped = iso_shaped + profile["other_format"]
+    if (
+        profile["other_format"] >= PARTIAL_DATE_MIN_VALUES
+        and shaped / nonnull >= PARTIAL_DATE_MIN_SHARE
+    ):
+        _non_iso_date_column(ctx, name, nonnull, profile, partial=True)
         return
     distinct_full = ctx.distinct(name)
     ratio = distinct_full / max(ctx.stats.row_count or nonnull, 1)
@@ -395,6 +346,212 @@ def _string_column(
         ctx.semantic[name] = ("free_text", "record_verified")
     elif distinct_full <= 50 and distinct_full <= max(0.2 * nonnull, 2):
         ctx.semantic[name] = ("categorical", "record_verified")
+
+
+# A text column is a partial date candidate when at least this share of its non-null values (and
+# at least this many values) are valid ISO dates or timestamps. Name tokens never decide it; they
+# only raise the stated confidence.
+PARTIAL_DATE_MIN_SHARE = 0.5
+PARTIAL_DATE_MIN_VALUES = 5
+DATE_NAME_TOKENS = frozenset(
+    {"date", "time", "timestamp", "datetime", "day", "dt", "ts", "at", "on", "created",
+     "updated", "modified", "when", "dob", "birthday", "period", "month", "year"}
+)  # fmt: skip
+
+
+def _date_profile(values: list[str]) -> dict[str, int]:
+    """Classify non-null text values by date shape, counting only (no value is kept).
+
+    ``valid_iso``: ISO-8601 dates/timestamps that are real calendar dates (what ``cast_types``
+    accepts); ``invalid_calendar``: ISO-shaped but impossible (2023-02-30);
+    ``other_format``: d/m/y-style values the ISO cast rejects, of which ``ambiguous`` could be
+    read either day-first or month-first; ``non_date``: everything else.
+    """
+    out = dict.fromkeys(
+        ("iso_date", "iso_ts", "valid_iso", "valid_ts", "invalid_calendar", "other_format",
+         "ambiguous", "non_date"),
+        0,
+    )  # fmt: skip
+    iso: list[str] = []
+    for v in values:
+        if _ISO_DATE.match(v):
+            out["iso_date"] += 1
+            iso.append(v)
+        elif _ISO_TS.match(v):
+            out["iso_ts"] += 1
+            iso.append(v.replace("T", " ").split(".")[0])
+        elif _OTHER_DATE.match(v):
+            out["other_format"] += 1
+            parts = re.split(r"[/.-]", v)
+            if len(parts[0]) <= 2 and int(parts[0]) <= 12 and int(parts[1]) <= 12:
+                out["ambiguous"] += 1
+        else:
+            out["non_date"] += 1
+    if iso:
+        series = pd.Series(iso, dtype=object)
+        dates = pd.to_datetime(series, format="%Y-%m-%d", errors="coerce")
+        stamps = pd.to_datetime(series, format="%Y-%m-%d %H:%M:%S", errors="coerce")
+        ok_date = dates.notna()
+        ok_ts = stamps.notna()
+        out["valid_iso"] = int((ok_date | ok_ts).sum())
+        out["valid_ts"] = int(ok_ts.sum())
+        out["invalid_calendar"] = len(iso) - out["valid_iso"]
+    return out
+
+
+def _share(part: int, whole: int) -> str:
+    return f"{part} of {whole} ({100 * part / whole:.1f}%)" if whole else "0"
+
+
+def _date_breakdown(profile: dict[str, int], nonnull: int) -> list[Evidence]:
+    rows = [
+        Evidence(label="valid ISO dates/timestamps", value=_share(profile["valid_iso"], nonnull)),
+        Evidence(
+            label="ISO-shaped but not a real date",
+            value=_share(profile["invalid_calendar"], nonnull),
+        ),
+        Evidence(
+            label="other date formats (not ISO)", value=_share(profile["other_format"], nonnull)
+        ),
+        Evidence(label="of which day/month order ambiguous", value=profile["ambiguous"]),
+        Evidence(label="values that are not dates", value=_share(profile["non_date"], nonnull)),
+    ]
+    return [e for e in rows if e.value not in (0, "0") and not str(e.value).startswith("0 of")]
+
+
+def _date_counts(profile: dict[str, int], nonnull: int) -> dict[str, Any]:
+    return {
+        "non_null": nonnull,
+        "valid": profile["valid_iso"],
+        "invalid_calendar": profile["invalid_calendar"],
+        "other_format": profile["other_format"],
+        "ambiguous": profile["ambiguous"],
+        "non_date": profile["non_date"],
+    }
+
+
+def _iso_date_column(
+    ctx: _Ctx, name: str, as_list: list[str], nonnull: int, profile: dict[str, int]
+) -> None:
+    is_ts = profile["iso_ts"] > profile["iso_date"]
+    fmt = "%Y-%m-%d %H:%M:%S" if is_ts else "%Y-%m-%d"
+    candidates = [v.replace("T", " ").split(".")[0] for v in as_list] if is_ts else as_list
+    parsed = pd.to_datetime(pd.Series(candidates, dtype=object), format=fmt, errors="coerce")
+    valid = int(parsed.notna().sum())
+    years = parsed.dropna().dt.year
+    suspicious = int(((years < 1900) | (years > 2100)).sum())
+    ctx.semantic[name] = ("timestamp_text" if is_ts else "date_text", "record_verified")
+    ctx.add(
+        id=f"semantic:{name}",
+        kind="semantic_type",
+        title=f"{name} holds ISO {'timestamps' if is_ts else 'dates'} stored as text",
+        columns=[name],
+        basis="record_verified",
+        severity="medium",
+        confidence="high" if valid == nonnull else "medium",
+        evidence=[
+            Evidence(label="values parsing as ISO-8601", value=valid),
+            Evidence(label="non-null values checked", value=nonnull),
+            Evidence(label="unparseable values", value=nonnull - valid),
+        ],
+        coverage=ctx.sample_coverage(),
+        limitations=ctx.sample_limits(),
+        suggested_action=f"Cast to {'timestamp' if is_ts else 'date'}.",
+        details={
+            "semantic": "timestamp_text" if is_ts else "date_text",
+            "unparseable": nonnull - valid,
+            "counts": _date_counts(profile, nonnull),
+        },
+    )
+    if suspicious:
+        ctx.add(
+            id=f"suspicious_dates:{name}",
+            kind="suspicious_dates",
+            title=f"{name} has dates outside 1900-2100",
+            columns=[name],
+            basis="record_verified",
+            severity="medium",
+            confidence="high",
+            evidence=[Evidence(label="dates outside 1900-2100", value=suspicious)],
+            coverage=ctx.sample_coverage(),
+            limitations=ctx.sample_limits(),
+            suggested_action="Inspect the source; possibly placeholder dates.",
+        )
+
+
+def _partial_date_column(
+    ctx: _Ctx, name: str, nonnull: int, profile: dict[str, int], tokens: set[str]
+) -> None:
+    is_ts = profile["valid_ts"] * 2 > profile["valid_iso"]
+    to = "timestamp" if is_ts else "date"
+    valid = profile["valid_iso"]
+    bad = nonnull - valid
+    share = valid / nonnull
+    named = bool(tokens & DATE_NAME_TOKENS)
+    confidence: Level = "medium" if share >= 0.8 or named else "low"
+    ctx.semantic[name] = ("timestamp_text" if is_ts else "date_text", "record_verified")
+    ctx.add(
+        id=f"semantic:{name}",
+        kind="semantic_type",
+        title=f"{name} holds ISO {to}s stored as text; {bad} of {nonnull} values "
+        f"({_pct(bad, nonnull)}%) are not valid {to}s",
+        columns=[name],
+        basis="record_verified",
+        severity="high",
+        confidence=confidence,
+        evidence=[
+            *_date_breakdown(profile, nonnull),
+            Evidence(label="non-null values checked", value=nonnull),
+            Evidence(
+                label="column name suggests a date (supporting only)",
+                value="yes" if named else "no",
+            ),
+        ],
+        coverage=ctx.sample_coverage(),
+        limitations=[
+            *ctx.sample_limits(),
+            "Classified from value shapes: a value counts as valid only when it is a real ISO-8601 "
+            "calendar date or timestamp. The invalid values are counted, never shown.",
+            "A cast changes the column type; you decide whether invalid values reject their row, "
+            "become null, or the column stays text.",
+        ],
+        suggested_action=f"Decide how to treat invalid values before casting to {to}.",
+        details={
+            "semantic": "timestamp_text" if is_ts else "date_text",
+            "unparseable": bad,
+            "partial": True,
+            "counts": _date_counts(profile, nonnull),
+        },
+    )
+
+
+def _non_iso_date_column(
+    ctx: _Ctx, name: str, nonnull: int, profile: dict[str, int], *, partial: bool
+) -> None:
+    ctx.semantic[name] = ("date_text", "record_verified")
+    mixed = profile["iso_date"] + profile["iso_ts"] > 0
+    ctx.add(
+        id=f"non_iso_dates:{name}",
+        kind="non_iso_dates",
+        title=f"{name} holds dates in "
+        + ("mixed formats" if mixed else "a non-ISO format")
+        + (" with some values that are not dates" if profile["non_date"] else ""),
+        columns=[name],
+        basis="record_verified",
+        severity="medium",
+        confidence="low" if partial else "medium",
+        evidence=[
+            Evidence(label="values matching d/m/y-style patterns", value=profile["other_format"]),
+            *_date_breakdown(profile, nonnull),
+        ],
+        coverage=ctx.sample_coverage(),
+        limitations=[
+            *ctx.sample_limits(),
+            "Day/month order cannot be determined from the pattern alone.",
+        ],
+        suggested_action="Convert to ISO-8601 upstream; PipelineSpec casts parse ISO dates only.",
+        details={"counts": _date_counts(profile, nonnull), "partial": partial},
+    )
 
 
 def _numeric_column(ctx: _Ctx, name: str, tokens: set[str]) -> None:

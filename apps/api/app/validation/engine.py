@@ -737,9 +737,10 @@ def _resolve(issue: Issue, resolutions: dict[str, dict[str, Any]]) -> Issue:
     )
 
 
-_PRESERVE = {"preserve_values", "preserve_rows"}
+_PRESERVE = {"preserve_values", "preserve_rows", "prohibited_operation"}
 _KIND_OPS = {
     "cast": "cast_types",
+    "cast_on_error": "cast_types",
     "fill_missing": "handle_missing",
     "not_null": "validate_not_null",
     "range": "validate_range",
@@ -758,6 +759,10 @@ def _authorize(plan: coverage.Plan, items: list[CoverageItem], data: ValidationI
         if item.status not in {"satisfied", "partially_satisfied"}:
             continue
         c = item.constraint
+        if c.kind in {"drop_column", "prohibited_column"} and item.status == "satisfied":
+            plan.authorized.update(("select_columns", col) for col in c.columns)
+        if c.kind == "output_columns" and item.status == "satisfied":
+            plan.authorized.add(("select_columns", "*"))
         op = _KIND_OPS.get(c.kind)
         if op is None:
             continue

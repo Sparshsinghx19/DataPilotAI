@@ -798,15 +798,20 @@ class PipelinePlanner:
         """
         merged, findings = self._merge_choices(data, steps)
         directives = data.all_directives()
-        if directives.empty():
-            return merged, findings
-        protected = {s["id"] for s in directives.accepted_steps}
+        protected = {s["id"] for s in directives.accepted_steps} | {"clarified_keep_columns"}
         if data.resolution is not None:
             protected |= {s["id"] for s in data.resolution.pre_steps}
-        merged, enforced = decisions.enforce(merged, data.snapshot, directives, protected=protected)
-        if not steps:  # deterministic plan: applying the decision is the plan, not a repair
-            enforced = [f for f in enforced if f.code != "decision_enforced"]
-        return merged, [*findings, *enforced]
+        if not directives.empty():
+            merged, enforced = decisions.enforce(
+                merged, data.snapshot, directives, protected=protected
+            )
+            if not steps:  # deterministic plan: applying the decision is the plan, not a repair
+                enforced = [f for f in enforced if f.code != "decision_enforced"]
+            findings = [*findings, *enforced]
+        merged, removed = drop_noop_projections(
+            merged, [c for c, _, _ in data.snapshot.columns], protected
+        )
+        return merged, [*findings, *removed]
 
     def _scope(self, data: PlannerInput, sources: list[PolicySource]) -> authorization.Scope:
         """What the user's words, answers, decisions and policy texts authorize (see
@@ -1059,6 +1064,39 @@ def resolve_quality(
                 )
             )
     return final, findings, f"Failure policy: {describe(final)} ({origin})."[:500]
+
+
+def drop_noop_projections(
+    steps: list[Any], columns: list[str], protected: set[str]
+) -> tuple[list[Any], list[Finding]]:
+    """Remove ``select_columns`` steps that provably change nothing: the columns they keep are
+    exactly the columns present at that point, in the same order (for example a second
+    projection identical to the one before it, or one added only to name the output). Column
+    lists are followed through selections and renames; every other operation keeps column names.
+    Protected steps (user decisions and clarified choices) are never removed. Applied to new
+    plans only; stored versions are immutable."""
+    current = list(columns)
+    kept: list[Any] = []
+    findings: list[Finding] = []
+    for step in steps:
+        if step.op == "select_columns":
+            wanted = list(step.params.columns)
+            if wanted == current and step.id not in protected:
+                findings.append(
+                    Finding(
+                        severity="warning",
+                        code="redundant_step_removed",
+                        path=f"steps.{step.id}",
+                        message=f"Step '{step.id}' (select_columns) was removed: it keeps exactly "
+                        "the columns already present, in the same order, so it changes nothing.",
+                    )
+                )
+                continue
+            current = wanted
+        elif step.op == "rename_columns":
+            current = [step.params.mapping.get(c, c) for c in current]
+        kept.append(step)
+    return kept, findings
 
 
 def _without_steps(draft: PlanDraft, gone: set[str]) -> PlanDraft:

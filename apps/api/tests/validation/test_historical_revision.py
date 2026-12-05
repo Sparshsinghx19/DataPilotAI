@@ -41,7 +41,7 @@ def spec_doc(
         "source": {"type": "csv", "dataset_id": "00000000-0000-4000-8000-000000000001"},
         "schema": {"columns": [{"name": n, "type": t, "nullable": True} for n, t in columns]},
         "steps": steps,
-        "output": {"type": "managed_dataset", "dataset_name": "out"},
+        "output": {"type": "managed_dataset", "dataset_name": "cleaned_sales_data"},
         "quality": q,
     }
 

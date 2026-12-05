@@ -19,7 +19,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ANALYSIS_VERSION = "1.0.0"
+ANALYSIS_VERSION = "1.1.0"
 
 Basis = Literal["record_verified", "statistical", "metadata", "name_heuristic"]
 Level = Literal["high", "medium", "low"]

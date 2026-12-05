@@ -289,6 +289,67 @@ _FAIL_PCT = re.compile(
 )
 _FAIL_WORD = re.compile(r"\b(?:fail|stop|abort|halt|block)\w*", re.I)
 _WARN_WORD = re.compile(r"\b(?:warn|warning|alert|flag)\w*", re.I)
+# Invalid-value handling of a conversion (validator 1.4.0). "Reject records containing invalid
+# Sale_Date values" decides what a cast does with values it cannot convert, which the
+# pipeline-level failure policy never decides.
+_INVALID_WORDS = re.compile(
+    r"\b(?:invalid|unparse?able|non[\s-]?parse?able|malformed|corrupt(?:ed)?|unconvertible|"
+    r"cannot\s+be\s+(?:parsed|converted|cast)|fail(?:s|ed)?\s+(?:to\s+)?(?:parse|convert|cast)\w*)\b",
+    re.I,
+)
+_REJECT_INVALID = re.compile(
+    r"\b(?:reject|drop|remove|discard|exclude|filter\s+out|throw\s+away|quarantine)\w*\b"
+    r"(?P<w>[^.;]{0,160})",
+    re.I,
+)
+_NULL_INVALID = re.compile(
+    r"\b(?:set|make|turn|replace|treat|convert|mark|leave)\b(?P<w>[^.;]{0,140}?)\b(?:to|as|with|"
+    r"by)\s+(?:a\s+)?(?:null|nulls|missing|empty|blank|nan|none)\b",
+    re.I,
+)
+_FAIL_INVALID = re.compile(
+    r"\b(?:fail|stop|abort|halt)\w*\s+(?:the\s+)?(?:whole\s+|entire\s+)?(?:pipeline|run|job|"
+    r"execution|process)\b(?P<w>[^.;]{0,160})",
+    re.I,
+)
+# "Do not perform any additional transformations, imputation, filtering or deduplication."
+_NEGATED = re.compile(
+    r"\b(?:do\s+not|don't|does\s+not|never|must\s+not|shall\s+not|should\s+not|may\s+not|"
+    r"without|avoid)\b(?P<w>[^.;]{0,200})",
+    re.I,
+)
+_PROHIBITABLE: tuple[tuple[str, str], ...] = (
+    (
+        r"imput\w*|fill(?:ing)?\s+(?:in\s+)?(?:any\s+)?(?:missing|null|empty|blank)\w*|"
+        r"missing[\s-]value\s+(?:handling|filling|replacement)",
+        "handle_missing",
+    ),
+    (r"filter\w*", "filter_rows"),
+    (
+        r"de-?dup\w*|(?:remov\w*|drop\w*)\s+(?:of\s+|any\s+|the\s+)?duplicates?|"
+        r"duplicate\s+removal",
+        "remove_duplicates",
+    ),
+    (r"trim\w*|whitespace\s+(?:removal|stripping)", "trim_whitespace"),
+    (r"renam\w*", "rename_columns"),
+)
+_OTHER_TRANSFORMS = re.compile(
+    r"\b(?:other|additional|further|extra|unrequested|unnecessary|unauthori[sz]ed)\s+"
+    r"(?:transformations?|changes?|operations?|steps?|processing|modifications?|cleaning)\b",
+    re.I,
+)
+# "Save the output as sales_clean" (managed output name).
+_OUTPUT_NAME = re.compile(
+    r"\b(?:save|write|store|export|persist|publish|output)\s+(?:the\s+)?(?:final\s+|cleaned\s+|"
+    r"resulting\s+)?(?:output|result|results|dataset|data|table|file)?\s*(?:as|to|into|named|"
+    r"called|under)\s+(?:a\s+|the\s+)?(?:new\s+)?(?:(?:managed\s+)?(?:dataset|table|file)\s+)?"
+    r"(?:named\s+|called\s+)?[`'\"]?(?P<n>[A-Za-z_][\w.-]{0,80})",
+    re.I,
+)
+_NOT_NAMES = frozenset({"a", "an", "the", "csv", "parquet", "json", "file", "dataset", "table",
+                        "output", "it", "follows", "is", "well", "new"})  # fmt: skip
+
+
 _STRICT = re.compile(
     r"\b(?:fail|stop|abort)\w*\b[^.;]{0,40}\b(?:any|a\s+single|one)\s+(?:invalid|rejected|bad)",
     re.I,
@@ -608,7 +669,9 @@ class Extractor:
         return self.out
 
     def _sentence(self, s: str) -> None:
+        before = len(self.out)
         self._casts(s)
+        self._invalid_values(s, before)
         self._nulls(s)
         self._ranges(s)
         self._sets(s)
@@ -616,6 +679,64 @@ class Extractor:
         self._filters(s)
         self._failure(s)
         self._preserve(s)
+        self._prohibited_ops(s, before)
+        self._output_name(s)
+
+    def _invalid_values(self, s: str, before: int) -> None:
+        """What a conversion does with values it cannot convert, stated in its own sentence."""
+        if not _INVALID_WORDS.search(s):
+            return
+        cast_here = {c for x in self.out[before:] if x.kind == "cast" for c in x.columns}
+        on_error: str | None = None
+        window = ""
+        for regex, value in (
+            (_REJECT_INVALID, "reject_row"),
+            (_NULL_INVALID, "set_null"),
+            (_FAIL_INVALID, "fail_pipeline"),
+        ):
+            m = regex.search(s)
+            if m and _INVALID_WORDS.search(m.group("w") if value != "set_null" else m.group(0)):
+                on_error, window = value, m.group(0)
+                break
+        if on_error is None:
+            return
+        for c in self.cols(window):
+            if c not in cast_here:
+                self.add("cast_on_error", s, [c], on_error=on_error)
+
+    def _prohibited_ops(self, s: str, before: int) -> None:
+        """Negated operations ("do not filter or deduplicate") and "no other transformations".
+        Positive rules the same sentence produced for a prohibited operation are withdrawn."""
+        ops: list[str] = []
+        others = False
+        for m in _NEGATED.finditer(s):
+            window = _VALUES_END.split(m.group("w"))[0]
+            for pattern, op in _PROHIBITABLE:
+                if re.search(rf"\b(?:{pattern})", window, re.I) and op not in ops:
+                    ops.append(op)
+            others = others or bool(_OTHER_TRANSFORMS.search(window))
+        if self.source == "instruction":
+            others = False  # a revision freezes the earlier steps instead (preserve_steps)
+        if not ops and not others:
+            return
+        withdrawn = {
+            "handle_missing": "fill_missing",
+            "filter_rows": "filter",
+            "remove_duplicates": "dedupe",
+            "trim_whitespace": "trim",
+            "rename_columns": "rename",
+        }
+        kinds = {withdrawn[o] for o in ops}
+        self.out[before:] = [c for c in self.out[before:] if c.kind not in kinds]
+        self.add("prohibited_operation", s, [], ops=ops, others=others)
+
+    def _output_name(self, s: str) -> None:
+        for m in _OUTPUT_NAME.finditer(s):
+            name = m.group("n").rstrip(".-")
+            if name.lower() in _NOT_NAMES or name in self.names:
+                continue
+            self.add("output_name", s, [], name=name)
+            return
 
     def _casts(self, s: str) -> None:
         unnamed: list[tuple[str, str | None]] = []
@@ -623,7 +744,7 @@ class Extractor:
         for m in _CAST.finditer(s):
             cols = self.cols(_cut(m.group("w"))) or self.before(m.group("w"))
             target = _TYPES[m.group("t").lower()]
-            on_error = "reject_row" if _CAST_FAIL.search(s) else None
+            on_error = _cast_error(s)
             if cols:
                 named.add(target)
                 for c in cols:
@@ -940,6 +1061,22 @@ class Extractor:
                 continue
             for c in self.cols(window) or self.before(m.group("b")):
                 self.add("prohibited_column", s, [c])
+
+
+def _cast_error(sentence: str) -> str | None:
+    """The invalid-value behaviour a conversion sentence states, if any."""
+    if _CAST_FAIL.search(sentence):
+        return "reject_row"
+    m = _REJECT_INVALID.search(sentence)
+    if m and _INVALID_WORDS.search(m.group("w")):
+        return "reject_row"
+    m = _NULL_INVALID.search(sentence)
+    if m and _INVALID_WORDS.search(m.group(0)):
+        return "set_null"
+    m = _FAIL_INVALID.search(sentence)
+    if m and _INVALID_WORDS.search(m.group("w")):
+        return "fail_pipeline"
+    return None
 
 
 def _fail_on_invalid(sentence: str) -> bool:
