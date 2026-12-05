@@ -4,7 +4,7 @@ Structural validity (M3) proves a plan is well formed. It does not prove the pla
 user asked, respects cited policies, or that the compiled code behaves as specified. M5 adds an
 evidence-driven validation layer between planning/compilation and future execution (M6).
 
-Code: `apps/api/app/validation/` (validator version `VALIDATOR_VERSION`, currently 1.0.0),
+Code: `apps/api/app/validation/` (validator version `VALIDATOR_VERSION`, currently 1.4.0),
 service `app/services/validation.py`, model `app/models/validation.py` (migration `0012`), UI
 `apps/web/src/components/pipelines/validation-workspace.tsx`. No model call is ever made.
 
@@ -269,3 +269,71 @@ The evaluation was re-run after 1.2.1 on `evals.validation`:
 - 0 model calls.
 
 The same results held after 1.2.2 and after 1.3.0.
+
+## 10. Validator 1.4.0 (M7 refinement, 2026-12-05)
+
+Found by validating a real plan (`sales_quality_test_output_pipeline` v1, spec hash
+`8e39b41fa2e1`). Under 1.3.0 two instructions were `not_parsed`:
+
+* REQ-2: "Reject individual records containing invalid or unparseable Sale_Date values."
+* REQ-4: "Do not perform any additional transformations, imputation, filtering or
+  deduplication."
+
+Validator 1.4.0 adds three constraint kinds. All of them are generic: none names a dataset or a
+column.
+
+* **`cast_on_error`.** A statement about what happens to values a conversion cannot convert. It
+  can come from a separate sentence ("reject records containing invalid X values", "set
+  unparseable X values to null", "fail the pipeline if any X is invalid") or from the cast
+  sentence itself ("convert X to date, rejecting rows that cannot be parsed").
+  * Only the cast step's own `on_error` counts. A cast with `set_null` or `fail_pipeline` does
+    not satisfy a requested `reject_row`: the result is `violated`
+    (`incorrect_failure_behaviour`, blocking).
+  * When no step converts the column, the plan never decides which values are invalid. The
+    result is `not_verifiable`, never satisfied, even under a reject-and-continue failure
+    policy. The pipeline-level policy only decides whether a run with rejections succeeds.
+* **`prohibited_operation`.** Negated operations ("do not / never / without / avoid"), mapped to
+  operations: imputation → `handle_missing`, filtering → `filter_rows`, deduplication →
+  `remove_duplicates`, trimming and renaming. "No additional/other/unrequested
+  transformations" (`others`) requires every step to be backed by a requirement, decision or
+  policy. Those are the `traced` and `authorized` sets the engine builds before preservation
+  rules are checked.
+  * A `select_columns` step that keeps every column in order changes nothing. Its redundancy
+    is still reported as `redundant_step`.
+  * A satisfied `drop_column` or `prohibited_column` rule authorizes removing exactly those
+    columns.
+  * A prohibited or unbacked step is `violated` (`prohibited_operation_present`).
+  * A prohibited operation that another rule explicitly requests is `ambiguous`
+    (`conflicting_requirements`, review).
+  * Positive rules that the same sentence produced for a prohibited operation are withdrawn.
+    "Do not … deduplication" never becomes a dedupe requirement.
+  * A revision instruction keeps using `preserve_steps` for "no other changes".
+* **`output_name`.** "Save/write/store/export the output as N" is compared with the managed
+  output's `dataset_name` or the table name. A mismatch is `violated`
+  (`incorrect_output_name`). A destination without a name is `not_verifiable`.
+
+Re-validating the observed plan gives `ready_for_approval`: 18 of 18 rules are satisfied, and the
+repeated projection is still reported as a `redundant_step` warning. The same plan without the
+repeated projection has no findings.
+
+Tests: `tests/validation/test_invalid_value_rules.py` covers the observed case, `set_null` and
+`fail_pipeline` casts, a missing cast under reject-and-continue, four prohibited or unrequested
+operations, a conflicting request, a wrong output name, extraction phrasings, and ordinary
+sentences that must not become prohibitions. One historical fixture used a placeholder output
+name (`out`) that contradicted its own requirement ("output named cleaned_sales_data"). The
+fixture now uses the requested name; the assertions are unchanged.
+
+**Compatibility.** The version bump makes every stored report stale. Readiness has to be re-run
+before approval. Approvals bind the validator version, so approvals recorded under 1.3.0 are no
+longer valid when they are re-checked at submit or by the worker. A schedule bound to one of
+them is blocked until a fresh approval is attached and the schedule is resumed explicitly. This
+is the established mechanism; nothing is renewed automatically. Stored specifications and
+compiled artifacts are unchanged.
+
+The planner also removes provably redundant projections from **new** plans
+(`planner.drop_noop_projections`). It removes a `select_columns` step only when the columns it
+keeps equal the columns present at that point, in order, following earlier selections and
+renames. Protected steps (accepted decisions and clarified choices) are never removed. The
+removal is recorded as a `redundant_step_removed` finding. Stored versions are immutable, so an
+existing plan with the repeated projection does not need a new version: it validates as ready
+with the warning, and the extra step changes no data.

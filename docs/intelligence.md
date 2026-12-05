@@ -135,6 +135,46 @@ dropped columns absent and retained columns present, rejected operations absent.
 `rejected_decision_applied`): the LLM correction loop must fix them or the version is invalid.
 `planning.coverage` records the result; `planning.decisions` the provenance of every decision.
 
+### Partially valid date columns (analysis 1.1.0, 2026-12-05)
+
+Before 1.1.0, a text column was a date candidate only when at least 95% of its non-null values
+were ISO dates. A date column with 10% invalid values was therefore not reported at all.
+
+Each non-null text value is now classified, and only the counts are kept:
+
+* `valid` (a real ISO-8601 calendar date or timestamp, which is what `cast_types` accepts);
+* `invalid_calendar` (ISO-shaped but impossible, such as month 13);
+* `other_format` (d/m/y-style values, of which `ambiguous` could be read either day-first or
+  month-first);
+* `non_date`.
+
+How a column is reported:
+
+* **95% or more ISO-shaped:** unchanged. A `semantic_type` finding with `details.counts` is
+  added.
+* **At least 50% (and at least 5 values) valid ISO:** a `semantic_type` finding with severity
+  `high`, `details.partial = true`, exact counts, percentages and analysis coverage.
+  * Confidence is `medium` when the valid share is at least 80%, or when the column name
+    suggests a date. Otherwise it is `low`.
+  * The name is reported as supporting evidence only, never as proof.
+  * The recommendation offers three choices: cast and reject invalid rows, cast and set invalid
+    values to null, or keep the column as text. Leaving the question unanswered defers it.
+    Nothing is preselected and the dataset is never modified.
+* **Mostly d/m/y or mixed formats:** `non_iso_dates`, unsupported for casting.
+* **Anything else**, such as mostly non-date text, categories or numeric identifiers like
+  `20230101`: not treated as a date.
+
+The invalid values themselves never appear in a report.
+
+On the 1,000-row test file, `Sale_Date` is reported as 900 valid and 100 non-date (10.0%),
+medium confidence. The tests are in `tests/intelligence/test_date_detection.py`: clean, partial,
+mixed-format and ambiguous dates, name as supporting evidence only, categorical text, numeric
+identifiers and mostly invalid text.
+
+`ANALYSIS_VERSION` is 1.1.0. Cached reports carry the version in their key, so every dataset is
+re-analysed the next time its intelligence is read. Decisions already recorded in a plan's
+planning trace are not changed.
+
 ## 6. Privacy, isolation, caching
 
 * Reports hold aggregates only (counts, ratios, names, separators); the API tests check that

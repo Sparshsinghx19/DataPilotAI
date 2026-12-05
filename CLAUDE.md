@@ -90,6 +90,9 @@ any approval problem, and re-authorization = attach a fresh matching approval + 
 (never auto-renew). At most one run per occurrence (unique ledger + idempotency key). Metrics come
 only from persisted measurements (unmeasured → null/"—"); monitoring rules never change run status;
 user retries are new runs for transient failures only. M7 makes no model call.
+M7 refinement: intelligence `ANALYSIS_VERSION` 1.1.0 (partially valid dates, exact counts);
+validator 1.4.0 (`cast_on_error`, `prohibited_operation`, `output_name`; run-level policy never
+satisfies an operation-level rejection); planner drops provable no-op projections in new plans only.
 Next: M8 (only when asked); P1 items in
 `docs/saas-architecture.md` remain before launch. Check `docs/implementation-roadmap.md` before assuming
 anything exists.

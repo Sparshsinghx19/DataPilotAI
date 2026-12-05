@@ -226,7 +226,9 @@ is verified against the plan and the null counts are attached.
   reasons, and events. `mixed_series` warns when the points span more than one pipeline version
   or input.
 * `GET /operations/schema-changes` lists input schema differences between consecutive runs of a
-  pipeline, taken from approval bindings.
+  pipeline, taken from approval bindings. It returns `{comparisons, runs_observed, changes}`.
+  With `comparisons == 0` the UI reports insufficient comparable history instead of "no
+  changes".
 * `GET /operations/schema-compare` compares a dataset with another dataset and/or with what a plan
   expects, reusing the M6 binding check. The result lists `added` and `missing` columns, type and
   nullability `changes`, and `order_changed`.
@@ -308,6 +310,46 @@ The live run found and fixed one bug: a `once` schedule skipped its own occurren
 
 **Browser.** 35 checks passed in headless Chrome on the built app, covering every tab, the
 Pipeline Builder, the dataset integrations and a mobile width.
+
+### Refinement (2026-12-05)
+
+Isolated test account, API, worker and scheduler.
+
+* **Quality scenario.** A 1,000-row sales file in which 100 `Sale_Date` values are not dates was
+  planned with an explicit requirement: cast, reject invalid records, drop one column, change
+  nothing else, reject and continue.
+  * The run gave 1,000 rows in, 900 out and 100 rejected (10%), with 14 columns going to 13. The
+    run succeeded.
+  * The rejection reason was "cannot cast Sale_Date to date" (100).
+  * A 5% rejection-rate rule scoped to that pipeline raised a warning. The run status was
+    unchanged.
+  * The alert was acknowledged. Resolving it without a note was refused, and resolving it with a
+    note worked.
+  * The dataset checksum was unchanged.
+* **UI changes.**
+  * Pipelines that share a name are labelled with version, creation time and short id in
+    selectors.
+  * Monitoring rules state the exact pipeline they apply to.
+  * The binding view separates schema compatibility from dataset authorization: a
+    registered-dataset plan still runs only on its own dataset.
+* **Leftover test schedule.** A daily schedule left active by an earlier verification account
+  (`a3a3083a…`) was archived through the schedule API. The test accounts' other schedules had
+  already completed.
+
+**Unreadable-response incident (unresolved).** The Execution Workspace showed "The API returned
+an unreadable response." for request ids `8ee8010e…` and `4d38279a…`. These ids could not be
+correlated: the API logged to its console only, and no log file was kept.
+
+Reproduction did not show the error. In a review-required pipeline with no artifact, approval or
+run, and in a completed pipeline, every API response observed by a real browser was JSON, and
+none failed mid-body. Every GET route was also probed in-process.
+
+One client defect was found and fixed: a request aborted or timed out *while its body was being
+read* was reported as an unreadable response. `apiRequest` now reports this as
+`aborted`, `timeout` or `network_error`, and only a body that arrived and is not JSON as
+`invalid_response` (`src/lib/api/client.test.ts`). This is a plausible cause of the incident,
+but not a confirmed one. If it recurs, keep the API log
+(`uvicorn ... 2>&1 | Tee-Object api.log`) and the request id.
 
 ## 11. Limitations
 

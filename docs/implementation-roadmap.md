@@ -618,6 +618,20 @@ Verification:
 - A live run covered scenarios A-J (API, Docker worker and scheduler), and 35 headless-browser
   checks passed. See `docs/operations.md` §10.
 
+**Refinement (2026-12-05).**
+
+* Intelligence 1.1.0 detects partially valid date columns with exact counts.
+* Validator 1.4.0 checks invalid-value handling of casts, prohibited and unrequested operations,
+  and the output name.
+* New plans drop provably redundant projections.
+* The binding view separates schema compatibility from dataset authorization.
+* Schema history reports insufficient history; pipeline labels are disambiguated.
+* The API client classifies aborts and timeouts during the body read.
+
+The version bump makes earlier reports stale and earlier approvals invalid. A re-validation and
+a fresh approval are needed, and a blocked schedule must then be resumed explicitly. Details are
+in `docs/validation.md` §10, `docs/intelligence.md` and `docs/operations.md`.
+
 Not in M7: Prometheus/Grafana export, external notifications, Mode B execution, and measured
 memory and CPU.
 
