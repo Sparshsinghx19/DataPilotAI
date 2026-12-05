@@ -492,7 +492,14 @@ export const getQuality = (
   params: Range & { pipeline_id?: string; dataset_id?: string; version?: number },
   signal?: AbortSignal,
 ): Promise<QualityTrend> => apiRequest(`${OPS}/quality${query({ ...params })}`, { signal });
-export const getSchemaChanges = (pipelineId?: string, signal?: AbortSignal): Promise<SchemaChange[]> =>
+export interface SchemaChangeHistory {
+  /** Consecutive pairs of runs of one pipeline that could be compared (0: not enough history). */
+  comparisons: number;
+  runs_observed: number;
+  changes: SchemaChange[];
+}
+
+export const getSchemaChanges = (pipelineId?: string, signal?: AbortSignal): Promise<SchemaChangeHistory> =>
   apiRequest(`${OPS}/schema-changes${query({ pipeline_id: pipelineId })}`, { signal });
 export const compareSchemas = (
   params: { dataset_id: string; against_dataset_id?: string; pipeline_id?: string; version?: number },

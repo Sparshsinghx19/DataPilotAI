@@ -233,17 +233,47 @@ function StageTrail({ stage, failed }: { stage: Stage; failed: boolean }) {
   );
 }
 
-function BindingView({ binding }: { binding: Binding }) {
+export function BindingView({ binding }: { binding: Binding }) {
+  // Two separate questions: does the schema match, and may this plan run on this dataset at all?
+  const wrongDataset = binding.findings.some((f) => f.code === "dataset_plan_mismatch");
+  const others = binding.findings.filter((f) => f.code !== "dataset_plan_mismatch");
+  const schemaOk = !others.some((f) => f.severity === "blocking");
   return (
     <div className="space-y-2 text-xs">
-      <p>
-        <span className="font-medium">{binding.compatible ? "Compatible" : "Not compatible"}</span> —{" "}
-        {binding.matched.length} of {binding.expected.length} declared columns matched
-        {binding.source_kind === "schema_only" ? " (schema-only plan bound at run time; the plan itself is unchanged)" : ""}.
-      </p>
-      {binding.findings.length ? (
+      <dl className="grid gap-1 sm:grid-cols-[auto_1fr] sm:gap-x-3">
+        <dt className="text-muted-foreground">Schema</dt>
+        <dd>
+          <span className="font-medium">{schemaOk ? "Compatible" : "Not compatible"}</span> —{" "}
+          {binding.matched.length} of {binding.expected.length} declared columns matched
+          {schemaOk ? " (names, order and types)" : ""}.
+        </dd>
+        <dt className="text-muted-foreground">Dataset binding</dt>
+        <dd>
+          {wrongDataset ? (
+            <span className="text-destructive font-medium">Not authorized for this plan</span>
+          ) : (
+            <span className="font-medium">{binding.compatible ? "Allowed" : "Blocked by the schema check"}</span>
+          )}
+          {binding.source_kind === "schema_only"
+            ? " — schema-only plan bound at run time; the plan itself is unchanged."
+            : wrongDataset
+              ? " — this plan was built from a different registered dataset, and a plan only runs on the dataset it was planned from."
+              : " — the dataset this plan was built from."}
+        </dd>
+      </dl>
+      {wrongDataset ? (
+        <div className="rounded-md border border-amber-300 bg-amber-50 p-2 dark:border-amber-800 dark:bg-amber-950/40">
+          <p className="font-medium">To run on this dataset</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            <li>select the dataset the plan was built from, or</li>
+            <li>create a new plan from this dataset, or</li>
+            <li>create a reusable schema-only plan, which can be bound to any dataset with a matching schema.</li>
+          </ul>
+        </div>
+      ) : null}
+      {others.length ? (
         <ul className="space-y-1">
-          {binding.findings.map((f) => (
+          {others.map((f) => (
             <li key={f.code} className={f.severity === "blocking" ? "text-destructive" : "text-amber-700 dark:text-amber-400"}>
               {f.message}
             </li>

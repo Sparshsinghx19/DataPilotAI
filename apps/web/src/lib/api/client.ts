@@ -93,7 +93,19 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
+  } catch (cause) {
+    // The body read is aborted by the same signals as the request. A cancelled request (the
+    // caller's signal) or a timeout is not a malformed response; only a body that arrived and is
+    // not JSON is reported as unreadable.
+    if (init.signal?.aborted) {
+      throw new ApiError("The request was cancelled.", "aborted", response.status, requestId);
+    }
+    if (timeoutSignal.aborted) {
+      throw new ApiError("The API did not respond in time.", "timeout", response.status, requestId);
+    }
+    if (cause instanceof TypeError) {
+      throw new ApiError("The connection to the API was interrupted.", "network_error", response.status, requestId);
+    }
     throw new ApiError("The API returned an unreadable response.", "invalid_response", response.status, requestId);
   }
 

@@ -6,7 +6,7 @@ import type { Alert, LineageEdge, LineageNode, Overview, RetryEligibility, Sched
 
 import { AlertsTab } from "./alerts-tab";
 import { ExecutionDetail } from "./executions-tab";
-import { count, failureLabel, ms, pct, rangeFor } from "./format";
+import { count, failureLabel, ms, pct, pipelineLabel, rangeFor } from "./format";
 import { layout, recenterTarget } from "./lineage-layout";
 import { OverviewTab } from "./overview-tab";
 import { ScheduleForm } from "./schedule-form";
@@ -393,5 +393,18 @@ describe("ExecutionDetail", () => {
     await userEvent.click(button);
     expect(api.retryExecution.mock.calls[0][0]).toBe("e-1");
     await waitFor(() => expect(onRetried).toHaveBeenCalledWith("e-2"));
+  });
+});
+
+describe("pipelineLabel", () => {
+  const a = { id: "aaaaaaaa-1111", name: "sales_pipeline", latest_version: 1, created_at: "2026-12-04T10:00:00Z" };
+  const b = { id: "bbbbbbbb-2222", name: "sales_pipeline", latest_version: 2, created_at: "2026-12-05T10:00:00Z" };
+  const c = { id: "cccccccc-3333", name: "other", latest_version: 1, created_at: "2026-12-05T10:00:00Z" };
+  it("keeps unique names short and disambiguates shared names", () => {
+    const all = [a, b, c];
+    expect(pipelineLabel(c, all)).toBe("other");
+    expect(pipelineLabel(a, all)).toMatch(/^sales_pipeline · v1 · .+ · aaaaaaaa$/);
+    expect(pipelineLabel(b, all)).toMatch(/^sales_pipeline · v2 · .+ · bbbbbbbb$/);
+    expect(pipelineLabel(a, all)).not.toBe(pipelineLabel(b, all));
   });
 });

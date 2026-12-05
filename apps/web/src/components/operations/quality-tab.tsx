@@ -25,7 +25,7 @@ import { listPipelines, type PipelineSummary } from "@/lib/api/pipelines";
 import type { Dataset } from "@/lib/api/types";
 
 import { LineChart } from "./charts";
-import { count, pct, relative, when } from "./format";
+import { count, pct, pipelineLabel, relative, shortId, when } from "./format";
 import { Empty, ErrorNote, NativeSelect, OpsLink, SeverityBadge, Updated } from "./shared";
 import { usePolling } from "./use-polling";
 
@@ -65,7 +65,7 @@ export function QualityTab({ range, initial }: { range: { start: string; end: st
           value={pipelineId}
           onChange={setPipelineId}
           className="min-w-64"
-          options={[{ value: "", label: "All pipelines" }, ...pipelines.map((p) => ({ value: p.id, label: p.name }))]}
+          options={[{ value: "", label: "All pipelines" }, ...pipelines.map((p) => ({ value: p.id, label: pipelineLabel(p, pipelines) }))]}
         />
         <Updated at={trend.updatedAt} onRefresh={trend.refresh} />
       </div>
@@ -143,11 +143,18 @@ export function QualityTab({ range, initial }: { range: { start: string; end: st
           </CardHeader>
           <CardContent>
             <ErrorNote message={changes.error} />
-            {changes.data && changes.data.length === 0 ? (
-              <Empty>No input schema changed between consecutive runs.</Empty>
+            {changes.data && changes.data.comparisons === 0 ? (
+              <Empty>
+                Insufficient comparable history: a comparison needs at least two runs of the same pipeline with a recorded input schema
+                {changes.data.runs_observed === 1 ? " (one run so far)" : ""}.
+              </Empty>
+            ) : changes.data && changes.data.changes.length === 0 ? (
+              <Empty>
+                No input schema changed across {changes.data.comparisons} comparison{changes.data.comparisons === 1 ? "" : "s"} of consecutive runs.
+              </Empty>
             ) : (
               <ul className="space-y-3 text-xs">
-                {(changes.data ?? []).slice(0, 10).map((c) => (
+                {(changes.data?.changes ?? []).slice(0, 10).map((c) => (
                   <li key={c.execution_id} className="rounded-md border p-2.5">
                     <p className="flex justify-between gap-2">
                       <span className="font-medium">{c.pipeline_name}</span>
@@ -342,7 +349,16 @@ function RulesCard({ pipelines, rules }: { pipelines: PipelineSummary[]; rules: 
                       (<span className="font-mono">{r.column}</span>)
                     </>
                   ) : null}
-                  <span className="text-muted-foreground"> · {r.pipeline_name ?? "all pipelines"}</span>
+                  <span className="text-muted-foreground">
+                    {" · "}
+                    {r.pipeline_id ? (
+                      <>
+                        applies to pipeline {r.pipeline_name ?? "(deleted)"} <span className="font-mono">{shortId(r.pipeline_id)}</span>
+                      </>
+                    ) : (
+                      "applies to all pipelines"
+                    )}
+                  </span>
                 </span>
                 <label className="flex items-center gap-1.5 text-xs">
                   <input type="checkbox" checked={r.enabled} onChange={(e) => act(() => updateRule(r.id, { enabled: e.target.checked }))} />
@@ -394,7 +410,7 @@ function RulesCard({ pipelines, rules }: { pipelines: PipelineSummary[]; rules: 
             label="Pipeline"
             value={pipelineId}
             onChange={setPipelineId}
-            options={[{ value: "", label: "All pipelines" }, ...pipelines.map((p) => ({ value: p.id, label: p.name }))]}
+            options={[{ value: "", label: "All pipelines" }, ...pipelines.map((p) => ({ value: p.id, label: pipelineLabel(p, pipelines) }))]}
           />
           <NativeSelect
             label="Severity"

@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { approvalBlockers, currentStage, ExecutionWorkspace, limitRows, nextAction, runBlockers } from "@/components/pipelines/execution-workspace";
+import { approvalBlockers, BindingView, currentStage, ExecutionWorkspace, limitRows, nextAction, runBlockers } from "@/components/pipelines/execution-workspace";
 import type { Approval, Binding, Capabilities, Execution } from "@/lib/api/executions";
 import type { ValidationResponse } from "@/lib/api/validation";
 
@@ -291,5 +291,40 @@ describe("ExecutionWorkspace", () => {
     expect(screen.getAllByText(/No output was published/).length).toBeGreaterThan(0);
     expect((screen.getByRole("button", { name: /^approve$/i }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getAllByText(/Validation needs review before approval/).length).toBeGreaterThan(0);
+  });
+});
+
+describe("BindingView", () => {
+  it("separates schema compatibility from dataset authorization", () => {
+    render(
+      <BindingView
+        binding={{
+          ...binding,
+          compatible: false,
+          findings: [{ severity: "blocking", code: "dataset_plan_mismatch", message: "This plan was built for a different registered dataset." }],
+        }}
+      />,
+    );
+    expect(screen.getByText("Compatible")).toBeTruthy();
+    expect(screen.getByText(/1 of 1 declared columns matched/)).toBeTruthy();
+    expect(screen.getByText("Not authorized for this plan")).toBeTruthy();
+    expect(screen.getByText(/reusable schema-only plan/)).toBeTruthy();
+  });
+
+  it("reports a real schema problem as not compatible", () => {
+    render(
+      <BindingView
+        binding={{
+          ...binding,
+          compatible: false,
+          missing: ["amount"],
+          findings: [{ severity: "blocking", code: "missing_columns", message: "Missing required columns: amount." }],
+        }}
+      />,
+    );
+    expect(screen.getByText("Not compatible")).toBeTruthy();
+    expect(screen.getByText("Blocked by the schema check")).toBeTruthy();
+    expect(screen.queryByText("Not authorized for this plan")).toBeNull();
+    expect(screen.getByText("Missing required columns: amount.")).toBeTruthy();
   });
 });

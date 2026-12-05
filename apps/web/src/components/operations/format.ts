@@ -60,6 +60,20 @@ export function shortId(id: string | null | undefined): string {
   return id ? id.slice(0, 8) : DASH;
 }
 
+/**
+ * A pipeline's label in a selector. Pipelines may share a name, so a shared name gets its latest
+ * version, creation date and short id; a unique name stays short.
+ */
+export function pipelineLabel(
+  p: { id: string; name: string; latest_version: number; created_at: string },
+  all: readonly { name: string }[],
+): string {
+  const shared = all.filter((x) => x.name === p.name).length > 1;
+  if (!shared) return p.name;
+  const created = new Date(p.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return `${p.name} · v${p.latest_version} · ${created} · ${shortId(p.id)}`;
+}
+
 export type RangeKey = "24h" | "7d" | "30d" | "90d";
 
 export const RANGES: { key: RangeKey; label: string; hours: number }[] = [

@@ -28,7 +28,7 @@ import { listPipelines, type PipelineSummary } from "@/lib/api/pipelines";
 import type { Dataset } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
-import { bytes, count, ms, shortId, when } from "./format";
+import { bytes, count, ms, pipelineLabel, shortId, when } from "./format";
 import { layout, NODE_H, NODE_W, recenterTarget } from "./lineage-layout";
 import { Empty, ErrorNote, NativeSelect, OpsLink, RunStatus } from "./shared";
 import { usePolling } from "./use-polling";
@@ -145,7 +145,7 @@ export function LineageTab({ initial }: { initial: { kind?: string; id?: string 
           options={[
             { value: "", label: "Select a dataset or pipeline" },
             ...datasets.map((d) => ({ value: `dataset:${d.id}`, label: `Dataset · ${d.name}` })),
-            ...pipelines.map((p) => ({ value: `pipeline:${p.id}`, label: `Pipeline · ${p.name}` })),
+            ...pipelines.map((p) => ({ value: `pipeline:${p.id}`, label: `Pipeline · ${pipelineLabel(p, pipelines)}` })),
             ...(root && !["dataset", "pipeline"].includes(root.kind) ? [{ value: `${root.kind}:${root.id}`, label: `${root.kind} ${shortId(root.id)}` }] : []),
           ]}
         />
