@@ -351,6 +351,73 @@ read* was reported as an unreadable response. `apiRequest` now reports this as
 but not a confirmed one. If it recurs, keep the API log
 (`uvicorn ... 2>&1 | Tee-Object api.log`) and the request id.
 
+### Final regression and checkpoint (2026-12-06)
+
+Three kinds of evidence are kept apart below: checks run on 2026-12-06, results the user verified
+by hand, and results reported by earlier sessions. Versions checked against the source: validator
+1.4.0 (`app/validation/__init__.py`), intelligence 1.1.0 (`app/intelligence/models.py`), compiler
+1.2.1 (`app/compiler/analysis.py`). No code changed on 2026-12-06; only documentation.
+
+**Automated checks run on 2026-12-06** (`scripts/verify.ps1`, exit 0, plus vitest):
+
+| Check | Result |
+|-------|--------|
+| ruff lint / format | passed / 231 files already formatted |
+| mypy (strict) | no issues in 143 source files |
+| pytest | 1185 collected: **1129 passed, 56 skipped, 0 failed, 0 xfail** (498.7 s) |
+| Web typecheck / lint / build | passed / passed (no warnings) / passed (12 static pages) |
+| vitest (`npm test`, not part of verify.ps1) | 14 files, **98 passed**, 0 failed |
+| `docker compose config` | passed |
+
+The 56 skips are all opt-in real-service tests (`DATAPILOT_INTEGRATION=1` was not set):
+
+* 26 in `tests/compiler/test_failure_policies.py` and 24 in `tests/compiler/test_sql_integration.py`
+  need PostgreSQL (the generated SQL target against a live server);
+* 1 in `tests/knowledge/test_embeddings.py` downloads the real embedding model;
+* 4 in `tests/test_integration_quotas.py` and 1 in `tests/test_integration_readiness.py` need
+  live PostgreSQL and Redis.
+
+The four Docker-runner tests in `tests/execution/test_sandbox.py` (isolation probe: network and
+DNS blocked, non-root, read-only, limits) are not skipped when Docker and the
+`datapilot-runner:1` image are available. They ran and passed in this run. The full opt-in Docker
+isolation suite (31 tests) was not re-run: nothing in the execution boundary
+(`app/execution/`, `infra/runner/`) has changed since it last passed (M7, 2026-12-04).
+
+The production build contains `http://localhost:8000` as its API base URL and no reference to the
+temporary test API (`:8010`).
+
+**User-verified manual results** (the user, in the normal workspace; not re-run here):
+
+* Dataset ingestion and profiling; manual and automatic scheduled execution; overdue one-time
+  schedule recovery; execution metrics; dataset, pipeline and historical column lineage; schema
+  comparison; pipeline-specific monitoring rules; the registered-dataset authorization message.
+* Approval revocation blocks the scheduled run and raises a critical alert automatically.
+* Validator 1.4.0 accepts the previously blocked pipeline; human approval and isolated
+  execution work.
+* Quality test: dataset `sales_quality_test` (1,000 rows, 14 columns), pipeline
+  `sales_quality_test_output_pipeline` v1, spec hash `8e39b41fa2e1`, failure policy reject and
+  continue.
+  * Completed with 1,000 rows in, 900 out and 100 rejected (10%). 0 rows were filtered and 0
+    deduplicated. The output has 13 columns (82.7 KB).
+  * Two runs took 1.6 s and 2.9 s. The rejection reason was "cannot cast Sale_Date to date".
+  * Intelligence analysed all 1,000 rows in about 60 ms with no model call. It found 100 invalid
+    dates (10%) and recommended a conversion that still needs an explicit decision.
+  * A 5% rejection-rate rule scoped to the pipeline raised a warning with remediation guidance.
+    The run stayed successful.
+
+**Reported by earlier sessions** (not re-run): the M7 live scenarios A-J and 35 browser checks
+(§10 above), and the 2026-12-05 isolated quality scenario, including alert acknowledgement and
+resolution with a required note.
+
+**Environment cleanup.** A scheduler process left running by the 2026-12-05 test stack (poll 5 s,
+orphaned) was stopped. The user's API (:8000), web (:3000), worker and scheduler were left running.
+No schedule of a test account is active: `a3a3083a…` is archived and the others are completed.
+User schedules, datasets, pipelines, runs, alerts and the database volumes were not changed.
+
+**Not verified:** the opt-in PostgreSQL SQL-target and quota/readiness integration tests in this
+run; external notifications, Mode B execution and memory/CPU measurement (not implemented); a
+production deployment (M8). The unreadable-response incident remains unresolved (see above).
+
 ## 11. Limitations
 
 * Only Mode A scheduling runs data. Mode B only detects newer candidate datasets.

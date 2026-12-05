@@ -93,7 +93,10 @@ user retries are new runs for transient failures only. M7 makes no model call.
 M7 refinement: intelligence `ANALYSIS_VERSION` 1.1.0 (partially valid dates, exact counts);
 validator 1.4.0 (`cast_on_error`, `prohibited_operation`, `output_name`; run-level policy never
 satisfies an operation-level rejection); planner drops provable no-op projections in new plans only.
-Next: M8 (only when asked); P1 items in
+M7 final regression and checkpoint: 2026-12-06 (`docs/operations.md` §10).
+Next: **M7.5 Premium Frontend and Professional UX** (frontend only; must keep backend contracts,
+security boundaries and behaviour), then M8 Production Deployment and Security Hardening, then
+M9 Private Enterprise Deployment. Start each only when asked; P1 items in
 `docs/saas-architecture.md` remain before launch. Check `docs/implementation-roadmap.md` before assuming
 anything exists.
 

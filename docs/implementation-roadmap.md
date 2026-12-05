@@ -13,9 +13,10 @@ change that moves a milestone.
 | M4 Code generation | **Done** — deterministic compiler 1.1.0 (pandas and PostgreSQL execution-tested, PySpark compile-only, YAML round-trip), artifacts/packages API with review restrictions, code workspace UI | M3 |
 | M5 Pipeline validation | **Done** — deterministic validation, policy compliance, synthetic tests, readiness gate; refinement (validator 1.1.0): value/record preservation, authorization of model steps, recommendations for mixed requirements (`docs/validation.md` §8) | M3, M4 |
 | M6 Pipeline execution | **Done** (v0.6.0): approvals, runtime binding, RQ worker, Docker sandbox, Execution Workspace; validator 1.3.0, compiler 1.2.1; manual browser walkthrough passed for spec 1.1 and spec 1.0 pipelines | M5 |
-| M7 Monitoring and observability | Not started | M6 |
-| M8 Integration and deployment | Not started | M1–M7 |
-| M9 Self-hosted enterprise deployment | Not started | M8 |
+| M7 Monitoring and observability | **Done** (committed locally on `feat/pipeline-observability`, not yet released): scheduling, monitoring, alerts, lineage, quality, analytics; refinement with intelligence 1.1.0, validator 1.4.0, compiler 1.2.1 | M6 |
+| M7.5 Premium frontend and professional user experience | Not started (next) | M7 |
+| M8 Production deployment and security hardening | Not started | M1–M7.5 |
+| M9 Private enterprise deployment | Not started | M8 |
 
 **Product objective (2026-11-28).** Private enterprise deployment alongside the public SaaS
 edition, from one codebase with three modes: cloud SaaS, privacy-first planning (no raw data
@@ -632,16 +633,43 @@ The version bump makes earlier reports stale and earlier approvals invalid. A re
 a fresh approval are needed, and a blocked schedule must then be resumed explicitly. Details are
 in `docs/validation.md` §10, `docs/intelligence.md` and `docs/operations.md`.
 
+**Final regression (2026-12-06).** `scripts/verify.ps1` passed: 1129 backend tests passed and 56
+opt-in integration tests were skipped. All 98 frontend tests passed. Ruff, mypy, typecheck, lint
+and the build are clean. The user verified the quality test and the scheduling, approval and
+monitoring flows by hand. Details, skip reasons and the evidence split are in
+`docs/operations.md` §10.
+
 Not in M7: Prometheus/Grafana export, external notifications, Mode B execution, and measured
 memory and CPU.
 
-## M8 — Integration and deployment
+## M7.5 — Premium frontend and professional user experience
+
+Planned next milestone (not started; begin only when asked). Planned scope:
+
+- a unified enterprise design system with professional light and dark themes;
+- intuitive application navigation and guided Pipeline Builder workflows;
+- interactive dataset inspection and improved data-quality visualizations;
+- actionable intelligence recommendations;
+- professional execution monitoring and interactive lineage exploration;
+- better rejected-record inspection;
+- the alert and notification experience;
+- contextual help and progressive disclosure;
+- meaningful motion and microinteractions;
+- accessibility and responsive layouts.
+
+Constraints: M7.5 changes the frontend only. It must preserve the existing backend contracts,
+security boundaries and functional behaviour: no new data paths, no weakened approval, validation
+or isolation, and no fake metrics or controls that do nothing (CLAUDE.md §5 UI principles).
+
+## M8 — Production deployment and security hardening
 
 Scope: end-to-end flows, Dockerfiles for api/worker/web, full Compose stack, GitHub Actions
 CI (lint, types, tests, build), AWS deployment plan (ECS/RDS/ElastiCache/S3), security and
 performance review. Images and Compose must stay cloud-neutral so M9 can reuse them.
+It also closes the P1 launch items in `docs/saas-architecture.md` and adds production security
+hardening (configuration validation, monitoring of the deployed stack, secrets handling).
 
-## M9 — Self-hosted enterprise deployment
+## M9 — Private enterprise deployment (self-hosted)
 
 Scope: installable private deployment (Helm chart and/or Compose bundle, air-gapped images,
 offline model and embedding weights), enterprise SSO (OIDC/SAML) and SCIM provisioning behind

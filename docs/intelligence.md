@@ -215,3 +215,21 @@ unneeded and that downstream use is a business decision. Approval stays mandator
 * Recommendations are rule-based; no LLM semantic interpretation is used yet. Explicit-instruction
   parsing is deliberately narrow (column drops/keeps).
 * Policy compliance of decisions is not checked (M5).
+
+**Capability boundaries (analysis 1.1.0, recorded 2026-12-06).** Only the detectors described in
+this document exist, and each is covered by `tests/intelligence/` and
+`evals.data_intelligence`. In particular:
+
+* Missing values are the parser's nulls (empty cells and pandas' default NA tokens). Arbitrary
+  sentinels such as `-`, `unknown`, `N/A ` with odd spacing, or `999` are not recognised as
+  missing.
+* Date recognition is ISO-8601 based. d/m/y and mixed formats are reported as `non_iso_dates`
+  (not castable); other formats, such as month names or epoch numbers, are not recognised as
+  dates.
+* Mixed data types within a column are not classified beyond what the date, numeric and
+  percentage checks report. There is no general "mixed type" finding.
+* Business-specific anomalies (impossible values for a domain, cross-column business rules other
+  than the arithmetic and functional-dependency searches) are not detected.
+
+The broader dirty-dataset capability assessment is a separate, exploratory task. It is not
+evidence that any detection beyond the list above is supported.
