@@ -13,7 +13,7 @@ change that moves a milestone.
 | M4 Code generation | **Done** — deterministic compiler 1.1.0 (pandas and PostgreSQL execution-tested, PySpark compile-only, YAML round-trip), artifacts/packages API with review restrictions, code workspace UI | M3 |
 | M5 Pipeline validation | **Done** — deterministic validation, policy compliance, synthetic tests, readiness gate; refinement (validator 1.1.0): value/record preservation, authorization of model steps, recommendations for mixed requirements (`docs/validation.md` §8) | M3, M4 |
 | M6 Pipeline execution | **Done** (v0.6.0): approvals, runtime binding, RQ worker, Docker sandbox, Execution Workspace; validator 1.3.0, compiler 1.2.1; manual browser walkthrough passed for spec 1.1 and spec 1.0 pipelines | M5 |
-| M7 Monitoring and observability | **Done** (committed locally on `feat/pipeline-observability`, not yet released): scheduling, monitoring, alerts, lineage, quality, analytics; refinement with intelligence 1.1.0, validator 1.4.0, compiler 1.2.1 | M6 |
+| M7 Monitoring and observability | **Done** (v0.7.0): scheduling, monitoring, alerts, lineage, quality, analytics; refinement with intelligence 1.1.0, validator 1.4.0, compiler 1.2.1 | M6 |
 | M7.5 Premium frontend and professional user experience | Not started (next) | M7 |
 | M8 Production deployment and security hardening | Not started | M1–M7.5 |
 | M9 Private enterprise deployment | Not started | M8 |
@@ -580,7 +580,7 @@ Remaining production limitations:
 
 ## M7 — Orchestration, observability, scheduling, lineage and operational intelligence
 
-### M7 status (2026-12-04): implemented and verified; awaiting the user's review (not released)
+### M7 status (2026-12-04): implemented and verified; released as v0.7.0 (2026-12-06)
 
 The design is in `docs/operations.md`.
 

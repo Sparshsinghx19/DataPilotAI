@@ -82,7 +82,7 @@ Validator 1.2.2: constraint ids are unique per report (namespaced per
 extracted text). Validator 1.2.1: recommendation decision
 summaries ("Accepted:"/"Rejected:") are never requirement or authorization text.
 M6 released as v0.6.0.
-**M7 implemented** (`docs/operations.md`, awaiting review): Operations Center `/operations`;
+**M7 implemented** (`docs/operations.md`, released as v0.7.0): Operations Center `/operations`;
 `app/operations/` (schedule_calc, schedules, scheduler process `uv run python -m
 app.operations.scheduler`, monitor/alerts/rules, analytics, recovery, lineage, quality, health);
 migration 0014. Schedules never bypass approval: they submit via `executions.create`, are blocked on
