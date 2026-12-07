@@ -34,12 +34,12 @@ export function AssistantAnswer({ content, status, citations, onOpenCitation }: 
       className={cn(
         "space-y-3 rounded-xl border px-4 py-3 text-sm leading-relaxed",
         insufficient
-          ? "border-sky-500/30 bg-sky-500/5 text-foreground"
+          ? "border-primary/30 bg-primary/5 text-foreground"
           : "border-border bg-card text-card-foreground",
       )}
     >
       {insufficient ? (
-        <p className="flex items-center gap-1.5 text-xs font-medium text-sky-700 dark:text-sky-300">
+        <p className="flex items-center gap-1.5 text-xs font-medium text-primary dark:text-primary">
           <Info className="size-3.5" aria-hidden />
           Not enough information in the indexed documents
         </p>

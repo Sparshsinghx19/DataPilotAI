@@ -66,7 +66,7 @@ export function SchedulePanel({ pipelineId, version, approval }: { pipelineId: s
                 {s.description}
                 {s.state === "active" && s.next_run_at ? ` · next ${relative(s.next_run_at)} (${when(s.next_run_at, s.timezone)})` : ""}
               </span>
-              {s.id === created ? <span className="text-emerald-700 dark:text-emerald-400">Created</span> : null}
+              {s.id === created ? <span className="text-success">Created</span> : null}
             </li>
           ))}
         </ul>

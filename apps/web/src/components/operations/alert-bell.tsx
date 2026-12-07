@@ -31,7 +31,7 @@ export function AlertBell({ className }: { className?: string }) {
         <span
           className={cn(
             "absolute -top-0.5 -right-0.5 min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-medium tabular-nums",
-            critical ? "bg-destructive text-white" : "bg-amber-500 text-black",
+            critical ? "bg-destructive text-white" : "bg-warning text-black",
           )}
           aria-hidden
         >

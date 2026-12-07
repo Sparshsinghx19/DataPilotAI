@@ -2,8 +2,8 @@ import type { LineageEdge, LineageNode } from "@/lib/api/operations";
 
 export const NODE_W = 210;
 export const NODE_H = 64;
-const GAP_X = 70;
-const GAP_Y = 22;
+const GAP_X = 96;
+const GAP_Y = 28;
 
 /**
  * Deterministic layered layout for a lineage DAG: each node's column is the length of the
@@ -51,4 +51,23 @@ export function recenterTarget(node: LineageNode): { kind: string; id: string } 
   if (type === "output" || type === "rejected") return { kind: "execution", id: raw };
   if (["dataset", "version", "execution", "schedule"].includes(type)) return { kind: type, id: raw };
   return null;
+}
+
+/** Every node connected to `id` through edges in either direction (its ancestors and descendants). */
+export function dependencies(id: string, edges: LineageEdge[]): Set<string> {
+  const out = new Set([id]);
+  for (const forward of [true, false]) {
+    const queue = [id];
+    while (queue.length) {
+      const cur = queue.shift() as string;
+      for (const e of edges) {
+        const [from, to] = forward ? [e.source, e.target] : [e.target, e.source];
+        if (from === cur && !out.has(to)) {
+          out.add(to);
+          queue.push(to);
+        }
+      }
+    }
+  }
+  return out;
 }

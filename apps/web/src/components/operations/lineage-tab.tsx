@@ -3,7 +3,6 @@
 import "@xyflow/react/dist/style.css";
 
 import {
-  Background,
   Controls,
   Handle,
   MarkerType,
@@ -12,6 +11,7 @@ import {
   type Edge,
   type Node,
   type NodeProps,
+  type ReactFlowInstance,
 } from "@xyflow/react";
 import { CalendarClock, Database, FileOutput, FileWarning, GitBranch, Play } from "lucide-react";
 import Link from "next/link";
@@ -29,7 +29,7 @@ import type { Dataset } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
 import { bytes, count, ms, pipelineLabel, shortId, when } from "./format";
-import { layout, NODE_H, NODE_W, recenterTarget } from "./lineage-layout";
+import { dependencies, layout, NODE_H, NODE_W, recenterTarget } from "./lineage-layout";
 import { Empty, ErrorNote, NativeSelect, OpsLink, RunStatus } from "./shared";
 import { usePolling } from "./use-polling";
 
@@ -43,7 +43,7 @@ const ICONS = {
 } as const;
 const TYPE_LABEL = { dataset: "Dataset", version: "Pipeline version", execution: "Run", output: "Output", rejected: "Rejected records", schedule: "Schedule" } as const;
 
-type FlowData = { node: LineageNode; center: boolean };
+type FlowData = { node: LineageNode; center: boolean; dim: boolean; related: boolean };
 
 function LineageCard({ data, selected }: NodeProps<Node<FlowData>>) {
   const n = data.node;
@@ -52,9 +52,11 @@ function LineageCard({ data, selected }: NodeProps<Node<FlowData>>) {
   return (
     <div
       className={cn(
-        "bg-card rounded-md border px-2.5 py-2 text-left shadow-xs",
+        "bg-card rounded-lg border px-2.5 py-2 text-left shadow-card transition-[opacity,box-shadow,border-color] duration-200",
         data.center && "ring-primary/60 ring-2",
-        selected && "border-primary",
+        data.related && !selected && "border-primary/50",
+        selected && "border-primary shadow-raised ring-primary/30 ring-3",
+        data.dim && "opacity-30",
         n.status === "deleted" && "border-dashed",
         muted && "opacity-80",
       )}
@@ -101,6 +103,15 @@ export function LineageTab({ initial }: { initial: { kind?: string; id?: string 
   );
 
   const g = graph.data;
+  const [flow, setFlow] = useState<ReactFlowInstance<Node<FlowData>, Edge> | null>(null);
+  const related = useMemo(() => (g && selected ? dependencies(selected.id, g.edges) : null), [g, selected]);
+
+  // Focus: fit the view to the selected node and everything it depends on or feeds.
+  useEffect(() => {
+    if (!flow || !related) return;
+    flow.fitView({ nodes: [...related].map((id) => ({ id })), padding: 0.25, duration: 400, maxZoom: 1.2 });
+  }, [flow, related]);
+
   const { nodes, edges } = useMemo(() => {
     if (!g) return { nodes: [] as Node<FlowData>[], edges: [] as Edge[] };
     const pos = layout(g.nodes, g.edges);
@@ -110,22 +121,29 @@ export function LineageTab({ initial }: { initial: { kind?: string; id?: string 
         id: n.id,
         type: "lineage",
         position: pos.get(n.id) ?? { x: 0, y: 0 },
-        data: { node: n, center: center.has(n.id) },
+        data: { node: n, center: center.has(n.id), dim: related ? !related.has(n.id) : false, related: related?.has(n.id) ?? false },
         draggable: false,
         connectable: false,
       })),
-      edges: g.edges.map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        label: e.planned ? "planned from" : undefined,
-        animated: false,
-        markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
-        style: { strokeWidth: 1.5, strokeDasharray: e.planned ? "5 4" : undefined, stroke: "var(--viz-axis)" },
-        labelStyle: { fontSize: 10 },
-      })),
+      edges: g.edges.map((e) => {
+        const on = related ? related.has(e.source) && related.has(e.target) : false;
+        return {
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          // No edge labels: they overlap in dense graphs. The legend explains dashed (planned) edges.
+          animated: on,
+          markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: on ? "var(--primary)" : undefined },
+          style: {
+            strokeWidth: on ? 2 : 1.5,
+            strokeDasharray: e.planned ? "5 4" : undefined,
+            stroke: on ? "var(--primary)" : "var(--viz-axis)",
+            opacity: related && !on ? 0.2 : 1,
+          },
+        };
+      }),
     };
-  }, [g]);
+  }, [g, related]);
 
   const pick = (value: string) => {
     if (!value) return setRoot(null);
@@ -175,7 +193,7 @@ export function LineageTab({ initial }: { initial: { kind?: string; id?: string 
         <Empty>Choose a dataset or pipeline to trace its lineage.</Empty>
       ) : (
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
-          <div className="bg-muted/20 h-[480px] rounded-lg border" aria-label="Lineage graph">
+          <div className="bg-canvas relative h-[540px] overflow-hidden rounded-xl border" aria-label="Lineage graph">
             {g && g.nodes.length ? (
               <ReactFlow
                 nodes={nodes}
@@ -186,15 +204,35 @@ export function LineageTab({ initial }: { initial: { kind?: string; id?: string 
                 minZoom={0.2}
                 nodesDraggable={false}
                 nodesConnectable={false}
+                onInit={setFlow}
                 onNodeClick={(_, n) => setSelected((n.data as FlowData).node)}
+                onPaneClick={() => setSelected(null)}
                 proOptions={{ hideAttribution: true }}
               >
-                <Background gap={24} size={1} />
                 <Controls showInteractive={false} />
               </ReactFlow>
             ) : (
               <p className="text-muted-foreground p-6 text-sm">{graph.loading ? "Loading…" : "No lineage recorded."}</p>
             )}
+            {g && g.nodes.length ? (
+              <div className="glass text-muted-foreground absolute top-2.5 right-2.5 flex items-center gap-3 rounded-lg border px-2.5 py-1.5 text-[11px]">
+                <span className="flex items-center gap-1.5">
+                  <svg width="22" height="6" aria-hidden><line x1="0" y1="3" x2="22" y2="3" stroke="var(--viz-axis)" strokeWidth="1.5" /></svg>
+                  Recorded
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <svg width="22" height="6" aria-hidden><line x1="0" y1="3" x2="22" y2="3" stroke="var(--viz-axis)" strokeWidth="1.5" strokeDasharray="5 4" /></svg>
+                  Planned from
+                </span>
+                {selected ? (
+                  <button type="button" className="text-foreground font-medium" onClick={() => setSelected(null)}>
+                    Clear focus
+                  </button>
+                ) : (
+                  <span>Select a node to highlight its dependencies</span>
+                )}
+              </div>
+            ) : null}
           </div>
           <aside className="space-y-3">
             {g && (g.truncated.length > 0 || g.limited) ? (

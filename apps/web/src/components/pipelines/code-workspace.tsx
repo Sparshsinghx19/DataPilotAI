@@ -180,7 +180,7 @@ export function CodeWorkspace({ pipelineId, version }: { pipelineId: string; ver
           or internal paths; inputs and outputs are bound at run time.
         </CardDescription>
         {info?.requires_review ? (
-          <div role="alert" className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300">
+          <div role="alert" className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 p-2.5 text-xs text-warning-ink dark:text-warning-ink">
             <Lock className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <span>
               This version requires human review. Code can be inspected, but the runnable package is not
@@ -209,8 +209,8 @@ export function CodeWorkspace({ pipelineId, version }: { pipelineId: string; ver
               )}
             >
               {t.label}
-              {!t.supported ? <AlertTriangle className="size-3.5 text-amber-600" aria-label="not supported for this plan" /> : null}
-              {t.artifact_id ? <Check className="size-3.5 text-emerald-600" aria-label="compiled" /> : null}
+              {!t.supported ? <AlertTriangle className="size-3.5 text-warning-ink" aria-label="not supported for this plan" /> : null}
+              {t.artifact_id ? <Check className="size-3.5 text-success" aria-label="compiled" /> : null}
             </button>
           ))}
           {info === null ? <span className="text-muted-foreground text-sm">Loading targets…</span> : null}
@@ -223,7 +223,7 @@ export function CodeWorkspace({ pipelineId, version }: { pipelineId: string; ver
             </p>
             {!support.supported ? (
               <div className="mt-2 space-y-1">
-                <p className="font-medium text-amber-700 dark:text-amber-400">Not compilable for this plan:</p>
+                <p className="font-medium text-warning-ink">Not compilable for this plan:</p>
                 <ul className="list-disc space-y-0.5 pl-4">
                   {support.issues.map((i, n) => (
                     <li key={n}>
@@ -342,7 +342,7 @@ export function CodeWorkspace({ pipelineId, version }: { pipelineId: string; ver
               <p className="text-muted-foreground text-xs font-medium tracking-wide uppercase">Warnings and limitations</p>
               <ul className="list-disc space-y-1 pl-5 text-xs">
                 {shown.warnings.map((w) => (
-                  <li key={w} className={w.startsWith("REVIEW") ? "font-medium text-amber-700 dark:text-amber-400" : undefined}>
+                  <li key={w} className={w.startsWith("REVIEW") ? "font-medium text-warning-ink" : undefined}>
                     {w}
                   </li>
                 ))}

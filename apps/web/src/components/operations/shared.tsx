@@ -29,12 +29,12 @@ const SEVERITY: Record<Severity, { label: string; tone: string; icon: ReactNode 
   },
   warning: {
     label: "Warning",
-    tone: "border-amber-600/40 text-amber-700 dark:text-amber-400",
+    tone: "border-warning/45 text-warning-ink",
     icon: <AlertTriangle className="size-3" aria-hidden />,
   },
   info: {
     label: "Info",
-    tone: "border-sky-600/40 text-sky-700 dark:text-sky-400",
+    tone: "border-primary/40 text-primary",
     icon: <Info className="size-3" aria-hidden />,
   },
 };
@@ -52,7 +52,7 @@ export function SeverityBadge({ severity }: { severity: Severity }) {
 export function ComponentState({ status }: { status: string }) {
   if (status === "ok")
     return (
-      <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+      <span className="inline-flex items-center gap-1 text-success">
         <CheckCircle2 className="size-3.5" aria-hidden /> Available
       </span>
     );
@@ -124,7 +124,7 @@ export function NativeSelect({
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="border-input bg-background focus-visible:ring-ring/50 h-8 rounded-md border px-2 text-sm outline-none focus-visible:ring-3"
+        className="field-select field-select-sm w-auto"
       >
         {options.map((o) => (
           <option key={o.value} value={o.value}>

@@ -58,8 +58,7 @@ export const MAX_METADATA_BYTES = 1024 * 1024;
 export const MAX_POLICY_NOTES = 5;
 const NOTE_MAX = 2000;
 
-const SELECT_CLASS =
-  "border-input bg-background focus-visible:ring-ring/50 h-8 rounded-md border px-2 text-xs outline-none focus-visible:ring-3";
+const SELECT_CLASS = "field-select field-select-sm";
 
 /**
  * Read a `datapilot.schema.v1` metadata file. Only structure is checked here; the server is the
@@ -114,8 +113,8 @@ export function SchemaEditor({
     onChange(columns.map((c, i) => (i === index ? { ...c, ...patch } : c)));
   return (
     <div className="space-y-2">
-      <div className="relative overflow-x-auto rounded-md border">
-        <table className="w-full min-w-[28rem] text-xs">
+      <div className="bg-background relative overflow-x-auto rounded-lg border">
+        <table className="w-full min-w-[28rem] text-[13px]">
           <thead className="bg-muted/50 text-muted-foreground text-left">
             <tr>
               <th className="px-2 py-1.5 font-medium">Column name</th>
@@ -135,7 +134,7 @@ export function SchemaEditor({
                     value={column.name}
                     maxLength={128}
                     onChange={(e) => update(index, { name: e.target.value })}
-                    className="h-8 font-mono text-xs"
+                    className="h-8 font-mono md:text-[13px]"
                     placeholder="order_id"
                   />
                 </td>
@@ -203,16 +202,15 @@ export function PolicyNotesEditor({
   return (
     <div className="space-y-2">
       {notes.map((note, index) => (
-        <div key={index} className="space-y-1.5 rounded-md border p-2.5">
+        <div key={index} className="bg-muted/30 space-y-2 rounded-lg border p-3">
           <div className="flex items-center gap-2">
-            <span className="text-muted-foreground w-7 text-xs font-medium">P{index + 1}</span>
+            <span className="bg-background text-primary ring-primary/15 shrink-0 rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold ring-1">P{index + 1}</span>
             <Input
               aria-label={`Policy note ${index + 1} title`}
               value={note.title}
               maxLength={120}
               onChange={(e) => update(index, { title: e.target.value })}
               placeholder="e.g. Finance data standard §4"
-              className="h-8 text-xs"
             />
             <Button
               type="button"
@@ -231,7 +229,6 @@ export function PolicyNotesEditor({
             value={note.text}
             onChange={(e) => update(index, { text: e.target.value })}
             placeholder="Paste the policy requirement only (no customer data or credentials)."
-            className="text-xs"
           />
         </div>
       ))}
@@ -270,7 +267,7 @@ export function ContextDisclosure({ preview }: { preview: ContextPreview }) {
           d.policy_documents === "all" ? "all indexed documents" : "the selected documents"
         }`;
   return (
-    <section aria-label="Model context disclosure" className="space-y-2 rounded-lg border p-3 text-xs">
+    <section aria-label="Model context disclosure" className="bg-primary/[0.03] border-primary/15 space-y-2.5 rounded-lg border p-4 text-[13px] leading-relaxed">
       <p className="flex items-center gap-1.5 text-sm font-medium">
         <ShieldCheck className="text-primary size-4" aria-hidden />
         Sent to {d.model ? <code>{d.model}</code> : "the model"}
@@ -301,18 +298,18 @@ export function ContextDisclosure({ preview }: { preview: ContextPreview }) {
           </summary>
           {preview.messages.map((m, i) => (
             <div key={i} className="mt-1.5">
-              <p className="text-muted-foreground font-mono text-[11px]">{m.role}</p>
-              <pre className="bg-muted/40 max-h-56 overflow-auto rounded-md p-2 font-mono text-[11px] whitespace-pre-wrap">
+              <p className="text-muted-foreground font-mono text-xs">{m.role}</p>
+              <pre className="bg-muted/40 max-h-56 overflow-auto rounded-md p-2 font-mono text-xs whitespace-pre-wrap">
                 {m.content}
               </pre>
             </div>
           ))}
-          <p className="text-muted-foreground mt-1 font-mono text-[10px] break-all">sha256 {preview.prompt_sha256}</p>
+          <p className="text-muted-foreground mt-1 font-mono text-[11px] break-all">sha256 {preview.prompt_sha256}</p>
         </details>
       ) : (
         <details>
           <summary className="cursor-pointer font-medium">Exact dataset context</summary>
-          <pre className="bg-muted/40 mt-1.5 max-h-56 overflow-auto rounded-md p-2 font-mono text-[11px] whitespace-pre-wrap">
+          <pre className="bg-muted/40 mt-1.5 max-h-56 overflow-auto rounded-md p-2 font-mono text-xs whitespace-pre-wrap">
             {preview.dataset_context}
           </pre>
           <p className="text-muted-foreground mt-1">Enter a requirement to preview the complete first request.</p>

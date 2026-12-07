@@ -91,9 +91,9 @@ function Coverage({ items, empty }: { items: CoverageItem[]; empty: string }) {
         <li key={keys[n]} className="space-y-1 p-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className={cn("text-xs font-medium", STATUS_TONE[item.status])}>{item.status.replace(/_/g, " ")}</span>
-            <code className="text-muted-foreground text-[11px]">{item.constraint.id}</code>
+            <code className="text-muted-foreground text-xs">{item.constraint.id}</code>
             {(idCounts.get(item.constraint.id) ?? 0) > 1 ? (
-              <span className="text-muted-foreground text-[10px]" title="Reports from earlier validator versions could reuse an identifier. Re-run validation to assign unique identifiers.">
+              <span className="text-muted-foreground text-[11px]" title="Reports from earlier validator versions could reuse an identifier. Re-run validation to assign unique identifiers.">
                 (identifier repeated in this older report)
               </span>
             ) : null}
@@ -102,7 +102,7 @@ function Coverage({ items, empty }: { items: CoverageItem[]; empty: string }) {
               <span className="text-muted-foreground text-xs">{item.constraint.columns.join(", ")}</span>
             ) : null}
             {item.constraint.modality !== "requested" ? (
-              <Badge variant="outline" className="text-[10px]">
+              <Badge variant="outline" className="text-[11px]">
                 {item.constraint.modality}
               </Badge>
             ) : null}
@@ -173,10 +173,10 @@ function Issues({
       {issues.map((i, n) => (
         <li key={`${i.code}-${n}`} className="rounded-md border p-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className="text-[10px]">
+            <Badge variant="outline" className="text-[11px]">
               {i.layer}
             </Badge>
-            <code className="text-muted-foreground text-[11px]">{i.code}</code>
+            <code className="text-muted-foreground text-xs">{i.code}</code>
           </div>
           <p className="mt-1 text-xs">{i.message}</p>
           {i.suggestion && onSuggest ? (
@@ -295,7 +295,7 @@ export function ValidationWorkspace({
                   Stale: {data.stale_reasons.join("; ")}. This report no longer authorises anything — re-run validation.
                 </p>
               ) : null}
-              <p className="text-muted-foreground mt-1 text-[11px]">
+              <p className="text-muted-foreground mt-1 text-xs">
                 Validator {data.validator_version} · compiler {data.compiler_version} · spec {data.spec_hash.slice(0, 12)} ·{" "}
                 {report.metrics.model_calls} model calls · {Math.round(report.metrics.duration_ms)} ms
               </p>

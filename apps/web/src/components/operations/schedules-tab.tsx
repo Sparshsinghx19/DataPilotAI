@@ -86,7 +86,7 @@ export function SchedulesTab({ initial }: { initial: { schedule?: string; pipeli
           <Empty>
             No schedules yet. Create one from an approved pipeline in the{" "}
             <Link href="/pipelines" className="underline">
-              Pipeline Builder
+              Pipeline Studio
             </Link>{" "}
             (Execution step, “Schedule runs”).
           </Empty>
@@ -323,7 +323,7 @@ function ScheduleDetail({ id, onChanged }: { id: string; onChanged: () => void }
               <p className="text-muted-foreground">
                 No newer valid approval of this version for the same input.{" "}
                 <Link className="underline" href={`/pipelines?pipeline=${s.pipeline_id}&version=${s.version}`}>
-                  Approve it again in the Pipeline Builder
+                  Approve it again in the Pipeline Studio
                 </Link>
                 , then attach it here.
               </p>

@@ -9,6 +9,10 @@ import {
 
 export type ModuleStatus = "available" | "planned";
 
+/** Sidebar grouping: the order of a data engineering workflow. */
+export type ModuleGroup = "Workspace" | "Data" | "Build" | "Operate";
+export const MODULE_GROUPS: ModuleGroup[] = ["Workspace", "Data", "Build", "Operate"];
+
 export interface PlatformModule {
   href: string;
   label: string;
@@ -17,6 +21,7 @@ export interface PlatformModule {
   status: ModuleStatus;
   /** Roadmap milestone that delivers the module (docs/implementation-roadmap.md). */
   milestone: number;
+  group: ModuleGroup;
   /** Planned capabilities, shown on the module's empty state. Keep honest and specific. */
   capabilities: string[];
 }
@@ -28,6 +33,7 @@ export const dashboardModule: PlatformModule = {
   summary: "Platform status and entry points to each module.",
   status: "available",
   milestone: 0,
+  group: "Workspace",
   capabilities: [],
 };
 
@@ -39,6 +45,7 @@ export const platformModules: PlatformModule[] = [
     summary: "Upload CSV datasets, profile their schemas, and review data quality.",
     status: "available",
     milestone: 1,
+    group: "Data",
     capabilities: [
       "Upload and validate CSV files",
       "Register datasets with versioned metadata",
@@ -54,6 +61,7 @@ export const platformModules: PlatformModule[] = [
       "Upload documentation, index it for retrieval, and ask questions answered only from cited sources.",
     status: "available",
     milestone: 2,
+    group: "Data",
     capabilities: [
       "Upload PDF, Markdown, and text documents with background extraction and indexing",
       "Chunk, embed, and index documents in ChromaDB; re-index or delete them",
@@ -63,11 +71,12 @@ export const platformModules: PlatformModule[] = [
   },
   {
     href: "/pipelines",
-    label: "Pipeline Builder",
+    label: "Pipeline Studio",
     icon: Workflow,
     summary: "Describe a requirement, decide on evidence-backed recommendations, validate the plan, then approve and run it or export the code.",
     status: "available",
     milestone: 3,
+    group: "Build",
     capabilities: [
       "Proactive data intelligence with evidence-backed recommendations",
       "Human-in-the-loop planning: you accept or reject every consequential change",
@@ -85,6 +94,7 @@ export const platformModules: PlatformModule[] = [
       "Monitor runs, schedule approved pipelines, trace lineage, watch data quality and respond to alerts.",
     status: "available",
     milestone: 7,
+    group: "Operate",
     capabilities: [
       "Execution history with filters, stage timings and measured row counts",
       "Durable schedules that never bypass approval: blocked on expiry, revocation or changed input",

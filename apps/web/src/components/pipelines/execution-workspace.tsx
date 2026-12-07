@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import { SchedulePanel } from "@/components/operations/schedule-panel";
+import { RejectedRecords } from "@/components/pipelines/rejected-records";
 import { ValidationErrors } from "@/components/pipelines/source-inputs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -35,7 +36,6 @@ import {
   getExecution,
   getExecutionLogs,
   getOutputPreview,
-  getRejected,
   listApprovals,
   listExecutions,
   revokeApproval,
@@ -48,7 +48,6 @@ import {
   type Execution,
   type ExecutionEvent,
   type ExecutionStatus,
-  type RejectedPage,
 } from "@/lib/api/executions";
 import type { Dataset } from "@/lib/api/types";
 import { findingBreakdown, getValidation, plural, type ValidationResponse } from "@/lib/api/validation";
@@ -324,9 +323,9 @@ export function BindingView({ binding }: { binding: Binding }) {
 function Metric({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div className="rounded-md border p-2">
-      <div className="text-muted-foreground text-[11px]">{label}</div>
+      <div className="text-muted-foreground text-xs">{label}</div>
       <div className="text-sm font-medium tabular-nums">{value}</div>
-      {hint ? <div className="text-muted-foreground text-[10px]">{hint}</div> : null}
+      {hint ? <div className="text-muted-foreground text-[11px]">{hint}</div> : null}
     </div>
   );
 }
@@ -390,74 +389,6 @@ function Pager({ offset, size, total, count, onChange }: { offset: number; size:
       <Button type="button" variant="outline" size="sm" className="h-7" disabled={count < size || (total != null && offset + count >= total)} onClick={() => onChange(offset + size)}>
         Next
       </Button>
-    </div>
-  );
-}
-
-function RejectedTable({ execution }: { execution: Execution }) {
-  const [reason, setReason] = useState<string | null>(null);
-  const [offset, setOffset] = useState(0);
-  const [page, setPage] = useState<RejectedPage | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    getRejected(execution.id, { offset, limit: 25, reason }, controller.signal)
-      .then(setPage)
-      .catch((err: unknown) => {
-        if (!controller.signal.aborted) setError(err);
-      });
-    return () => controller.abort();
-  }, [execution.id, offset, reason]);
-  if (error) return <ValidationErrors error={error} fallback="Rejected records could not be loaded." />;
-  if (!page) return <Loader2 className="size-4 animate-spin" aria-label="Loading rejected records" />;
-  if (!page.total && !reason) return <p className="text-muted-foreground text-xs">No records were rejected.</p>;
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap gap-1">
-        <Button type="button" size="sm" variant={reason === null ? "secondary" : "outline"} className="h-7 text-xs" onClick={() => { setReason(null); setOffset(0); }}>
-          All reasons
-        </Button>
-        {page.reasons.map((r) => (
-          <Button
-            key={`${r.step_id}-${r.reason}`}
-            type="button"
-            size="sm"
-            variant={reason === r.reason ? "secondary" : "outline"}
-            className="h-7 text-xs"
-            onClick={() => {
-              setReason(r.reason);
-              setOffset(0);
-            }}
-          >
-            {r.reason} ({r.count})
-          </Button>
-        ))}
-      </div>
-      <div className="overflow-x-auto rounded-md border">
-        <table className="w-full text-left text-xs">
-          <thead className="bg-muted/50">
-            <tr>
-              <th className="px-2 py-1 font-normal">Source row</th>
-              <th className="px-2 py-1 font-normal">Step</th>
-              <th className="px-2 py-1 font-normal">Column</th>
-              <th className="px-2 py-1 font-normal">Reason</th>
-              <th className="px-2 py-1 font-normal">Original record</th>
-            </tr>
-          </thead>
-          <tbody>
-            {page.items.map((r) => (
-              <tr key={`${r.input_row}-${r.step_id}`} className="border-t align-top">
-                <td className="px-2 py-1 tabular-nums">{r.input_row}</td>
-                <td className="px-2 py-1 font-mono">{r.step_id}</td>
-                <td className="px-2 py-1 font-mono">{r.column ?? "—"}</td>
-                <td className="px-2 py-1">{r.reason}</td>
-                <td className="px-2 py-1 font-mono text-[11px] break-all">{JSON.stringify(r.record)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <Pager offset={offset} size={25} total={page.total} count={page.items.length} onChange={setOffset} />
     </div>
   );
 }
@@ -527,7 +458,7 @@ function Results({ execution, onSaved }: { execution: Execution; onSaved: () => 
       ) : null}
       {m.input_rows != null ? (
         <>
-          <p className="text-muted-foreground text-[11px]">Measured by this run (not predictions).</p>
+          <p className="text-muted-foreground text-xs">Measured by this run (not predictions).</p>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <Metric label="Input records" value={String(m.input_rows)} />
             <Metric label="Output records" value={String(m.output_rows ?? "—")} />
@@ -601,10 +532,10 @@ function Results({ execution, onSaved }: { execution: Execution; onSaved: () => 
         execution.has_output ? <OutputTable executionId={execution.id} /> : <p className="text-muted-foreground text-xs">No output was published for this run.</p>
       ) : null}
       {tab === "rejected" ? (
-        execution.has_rejected ? <RejectedTable execution={execution} /> : <p className="text-muted-foreground text-xs">No rejected-record file for this run.</p>
+        execution.has_rejected ? <RejectedRecords executionId={execution.id} /> : <p className="text-muted-foreground text-xs">No rejected-record file for this run.</p>
       ) : null}
       {tab === "logs" ? (
-        <ol className="space-y-1 font-mono text-[11px]">
+        <ol className="space-y-1 font-mono text-xs">
           {(events ?? []).map((e, i) => (
             <li key={`${e.at}-${i}`}>
               <span className="text-muted-foreground">{new Date(e.at).toLocaleTimeString()}</span> {e.event}
@@ -616,7 +547,7 @@ function Results({ execution, onSaved }: { execution: Execution; onSaved: () => 
 
       <details className="text-xs">
         <summary className="cursor-pointer">Provenance</summary>
-        <dl className="mt-1 grid grid-cols-[10rem_1fr] gap-x-2 gap-y-0.5 font-mono text-[11px]">
+        <dl className="mt-1 grid grid-cols-[10rem_1fr] gap-x-2 gap-y-0.5 font-mono text-xs">
           <dt className="text-muted-foreground">Execution</dt>
           <dd>{execution.id}</dd>
           <dt className="text-muted-foreground">Pipeline version</dt>
@@ -792,7 +723,7 @@ export function ExecutionWorkspace({
     setBusy("revoke");
     setError(null);
     try {
-      setApproval(await revokeApproval(approval.id, "Revoked from the Pipeline Builder."));
+      setApproval(await revokeApproval(approval.id, "Revoked from the Pipeline Studio."));
     } catch (err) {
       setError(err);
     } finally {
@@ -877,7 +808,7 @@ export function ExecutionWorkspace({
               </Label>
               <select
                 id={`dataset-${pipelineId}-${version}`}
-                className="border-input bg-background h-9 w-full max-w-md rounded-md border px-2 text-sm"
+                className="field-select max-w-md"
                 value={datasetId}
                 onChange={(e) => {
                   setConfirmed(false);
@@ -938,7 +869,7 @@ export function ExecutionWorkspace({
                   <p className="flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
                     <CheckCircle2 className="size-3.5" aria-hidden /> Approved {when(approval.created_at)} · expires {when(approval.expires_at)}
                   </p>
-                  <p className="text-muted-foreground font-mono text-[11px]">
+                  <p className="text-muted-foreground font-mono text-xs">
                     spec {short(approval.spec_hash)} · package {short(approval.package_sha256)} · report {short(approval.validation_report_id)} · data{" "}
                     {short(approval.dataset_checksum)} · compiler {approval.compiler_version} · validator {approval.validator_version}
                   </p>
@@ -1027,7 +958,7 @@ export function ExecutionWorkspace({
                         className={cn("rounded-md border px-2 py-1 text-xs", selected?.id === r.id ? "bg-muted" : "")}
                         aria-pressed={selected?.id === r.id}
                       >
-                        <Badge variant="outline" className={cn("mr-1 text-[10px]", STATUS_LABELS[r.status].tone)}>
+                        <Badge variant="outline" className={cn("mr-1 text-[11px]", STATUS_LABELS[r.status].tone)}>
                           {STATUS_LABELS[r.status].label}
                         </Badge>
                         {new Date(r.created_at).toLocaleTimeString()}

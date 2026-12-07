@@ -107,7 +107,7 @@ export function DatasetUpload({ onSuccess, className }: DatasetUploadProps) {
               dragOver
                 ? "border-primary bg-primary/5"
                 : "border-border hover:border-primary/50 hover:bg-muted/30",
-              selectedFile && "border-emerald-500/50 bg-emerald-500/5",
+              selectedFile && "border-success/50 bg-success/5",
             )}
           >
             <input
@@ -124,7 +124,7 @@ export function DatasetUpload({ onSuccess, className }: DatasetUploadProps) {
 
             {selectedFile ? (
               <div className="flex flex-col items-center gap-1.5">
-                <FileUp className="size-8 text-emerald-600 dark:text-emerald-400" aria-hidden />
+                <FileUp className="size-8 text-success dark:text-success" aria-hidden />
                 <p className="font-medium text-foreground">{selectedFile.name}</p>
                 <p className="text-xs text-muted-foreground">{formatBytes(selectedFile.size)}</p>
                 <span className="text-xs text-primary underline mt-1">Change selected file</span>
@@ -173,7 +173,7 @@ export function DatasetUpload({ onSuccess, className }: DatasetUploadProps) {
           )}
 
           {successMsg && (
-            <div className="flex items-center gap-2.5 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3 text-xs text-emerald-600 dark:text-emerald-400">
+            <div className="flex items-center gap-2.5 rounded-lg border border-success/20 bg-success/5 p-3 text-xs text-success dark:text-success">
               <CheckCircle2 className="size-4 shrink-0" aria-hidden />
               <span>{successMsg}</span>
             </div>

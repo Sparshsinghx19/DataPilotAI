@@ -118,7 +118,7 @@ export function DocumentUpload({ limits, documents, onUploaded, onShowDocument }
 
       <div aria-live="polite">
         {state.kind === "success" ? (
-          <p className="flex items-start gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-2.5 text-xs text-emerald-700 dark:text-emerald-400">
+          <p className="flex items-start gap-2 rounded-lg border border-success/20 bg-success/5 p-2.5 text-xs text-success">
             <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <span className="break-words">
               “{state.document.name}” uploaded. Text extraction and indexing continue in the

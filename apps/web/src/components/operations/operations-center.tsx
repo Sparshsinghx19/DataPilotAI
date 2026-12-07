@@ -30,7 +30,7 @@ const RANGED: ReadonlySet<Tab> = new Set(["overview", "executions", "quality"]);
 
 /**
  * Client root of /operations. Tab, range and deep-link targets live in the URL so views can be
- * linked from the Pipeline Builder, Datasets and alerts. Reads useSearchParams, so the page wraps
+ * linked from the Pipeline Studio, Datasets and alerts. Reads useSearchParams, so the page wraps
  * it in <Suspense>.
  */
 export function OperationsCenter() {

@@ -39,6 +39,13 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
+  /* DataPilot identity: "signal" is the data-flow accent (connections, live state, focus of
+     attention); "surface-2" is the recessed canvas used behind workflow and lineage graphs. */
+  --color-signal: var(--signal);
+  --color-signal-foreground: var(--signal-foreground);
+  --color-surface-2: var(--surface-2);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -48,73 +55,169 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* Design tokens (M7.5). Ink-and-indigo neutrals with a single brand hue (indigo-violet) and a
+   cyan "signal" accent reserved for data flow and live state. Muted text stays >= 4.5:1. */
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  --background: oklch(0.985 0.003 270);
+  --foreground: oklch(0.2 0.022 272);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
+  --card-foreground: oklch(0.2 0.022 272);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
+  --popover-foreground: oklch(0.2 0.022 272);
+  --primary: oklch(0.5 0.2 276);
+  --primary-foreground: oklch(0.99 0.005 276);
+  --secondary: oklch(0.963 0.007 272);
+  --secondary-foreground: oklch(0.25 0.024 272);
+  --muted: oklch(0.963 0.007 272);
+  --muted-foreground: oklch(0.48 0.024 272);
+  --accent: oklch(0.955 0.016 276);
+  --accent-foreground: oklch(0.25 0.03 276);
+  --destructive: oklch(0.56 0.21 25);
+  --border: oklch(0.915 0.008 272);
+  --input: oklch(0.885 0.011 272);
+  --ring: oklch(0.6 0.17 276);
+  --signal: oklch(0.62 0.12 210);
+  --signal-foreground: oklch(0.99 0.005 210);
+  --surface-2: oklch(0.972 0.005 272);
+  --success: oklch(0.6 0.15 155);
+  --warning: oklch(0.72 0.15 70);
+  --chart-1: oklch(0.5 0.2 276);
+  --chart-2: oklch(0.62 0.12 210);
+  --chart-3: oklch(0.6 0.15 155);
+  --chart-4: oklch(0.72 0.15 70);
+  --chart-5: oklch(0.56 0.21 25);
   --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar: oklch(0.975 0.005 272);
+  --sidebar-foreground: oklch(0.25 0.024 272);
+  --sidebar-primary: oklch(0.5 0.2 276);
+  --sidebar-primary-foreground: oklch(0.99 0.005 276);
+  --sidebar-accent: oklch(1 0 0);
+  --sidebar-accent-foreground: oklch(0.2 0.022 272);
+  --sidebar-border: oklch(0.915 0.008 272);
+  --sidebar-ring: oklch(0.6 0.17 276);
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --background: oklch(0.155 0.014 274);
+  --foreground: oklch(0.955 0.006 272);
+  --card: oklch(0.19 0.016 274);
+  --card-foreground: oklch(0.955 0.006 272);
+  --popover: oklch(0.205 0.017 274);
+  --popover-foreground: oklch(0.955 0.006 272);
+  --primary: oklch(0.7 0.15 278);
+  --primary-foreground: oklch(0.17 0.03 278);
+  --secondary: oklch(0.245 0.016 274);
+  --secondary-foreground: oklch(0.955 0.006 272);
+  --muted: oklch(0.235 0.016 274);
+  --muted-foreground: oklch(0.71 0.018 272);
+  --accent: oklch(0.27 0.035 278);
+  --accent-foreground: oklch(0.955 0.006 272);
+  --destructive: oklch(0.68 0.19 24);
+  --border: oklch(1 0 0 / 9%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.65 0.14 278);
+  --signal: oklch(0.78 0.12 205);
+  --signal-foreground: oklch(0.18 0.03 205);
+  --surface-2: oklch(0.135 0.013 274);
+  --success: oklch(0.72 0.15 155);
+  --warning: oklch(0.8 0.14 75);
+  --chart-1: oklch(0.7 0.15 278);
+  --chart-2: oklch(0.78 0.12 205);
+  --chart-3: oklch(0.72 0.15 155);
+  --chart-4: oklch(0.8 0.14 75);
+  --chart-5: oklch(0.68 0.19 24);
+  --sidebar: oklch(0.14 0.013 274);
+  --sidebar-foreground: oklch(0.93 0.006 272);
+  --sidebar-primary: oklch(0.7 0.15 278);
+  --sidebar-primary-foreground: oklch(0.17 0.03 278);
+  --sidebar-accent: oklch(0.215 0.017 274);
+  --sidebar-accent-foreground: oklch(0.97 0.006 272);
+  --sidebar-border: oklch(1 0 0 / 7%);
+  --sidebar-ring: oklch(0.65 0.14 278);
+}
+
+/* Elevation and motion scale. Shadows are hairline in light mode and replaced by borders and
+   inner highlights in dark mode, where drop shadows read as mud. */
+@theme {
+  --shadow-card: 0 1px 2px 0 oklch(0.3 0.03 272 / 0.05), 0 1px 3px 0 oklch(0.3 0.03 272 / 0.035);
+  --shadow-raised: 0 2px 4px -1px oklch(0.3 0.03 272 / 0.06), 0 8px 20px -6px oklch(0.3 0.03 272 / 0.12);
+  --shadow-overlay: 0 12px 32px -8px oklch(0.2 0.03 272 / 0.22), 0 4px 10px -4px oklch(0.2 0.03 272 / 0.1);
+  --shadow-control: 0 1px 2px 0 oklch(0.3 0.03 272 / 0.05);
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-fade-up: fade-up 0.42s var(--ease-out-quint) both;
+  --animate-fade-in: fade-in 0.3s ease-out both;
+  --animate-scale-in: scale-in 0.22s var(--ease-out-quint) both;
+  --animate-grow-x: grow-x 0.8s var(--ease-out-quint) both;
+  --animate-grow-y: grow-y 0.7s var(--ease-out-quint) both;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-flow: flow 1.2s linear infinite;
+  --animate-pulse-ring: pulse-ring 2s ease-out infinite;
+
+  @keyframes fade-up {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes scale-in {
+    from { opacity: 0; transform: scale(0.97); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes grow-x {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+  }
+  @keyframes grow-y {
+    from { transform: scaleY(0); }
+    to { transform: scaleY(1); }
+  }
+  @keyframes shimmer {
+    from { background-position: 200% 0; }
+    to { background-position: -200% 0; }
+  }
+  @keyframes flow {
+    to { stroke-dashoffset: -16; }
+  }
+  @keyframes pulse-ring {
+    0% { box-shadow: 0 0 0 0 color-mix(in oklch, currentColor 45%, transparent); }
+    70%, 100% { box-shadow: 0 0 0 6px transparent; }
+  }
+}
+
+.dark {
+  --shadow-card: 0 0 0 1px oklch(1 0 0 / 0.02), 0 1px 0 0 oklch(1 0 0 / 0.03) inset;
+  --shadow-raised: 0 1px 0 0 oklch(1 0 0 / 0.05) inset, 0 10px 28px -10px oklch(0 0 0 / 0.6);
+  --shadow-overlay: 0 1px 0 0 oklch(1 0 0 / 0.06) inset, 0 24px 48px -12px oklch(0 0 0 / 0.7);
+  --shadow-control: 0 1px 0 0 oklch(1 0 0 / 0.03) inset;
+}
+
+/* Recessed dotted canvas behind graphs (workflow, lineage). */
+@utility bg-canvas {
+  background-color: var(--surface-2);
+  background-image: radial-gradient(color-mix(in oklch, var(--foreground) 13%, transparent) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+/* Selective glass: floating navigation, overlays and the command palette only. */
+@utility glass {
+  background-color: color-mix(in oklch, var(--background) 72%, transparent);
+  backdrop-filter: saturate(1.6) blur(14px);
+  -webkit-backdrop-filter: saturate(1.6) blur(14px);
+}
+
+/* Skeleton shimmer for loading placeholders. */
+@utility skeleton {
+  border-radius: var(--radius-md);
+  background-image: linear-gradient(90deg, var(--muted) 0%, color-mix(in oklch, var(--muted) 55%, var(--background)) 50%, var(--muted) 100%);
+  background-size: 200% 100%;
+  animation: var(--animate-shimmer);
+}
+
+/* Brand glow used once per view at most (hero metric, brand mark). */
+@utility brand-gradient {
+  background-image: linear-gradient(135deg, var(--primary) 0%, color-mix(in oklch, var(--primary) 55%, var(--signal)) 100%);
 }
 
 @layer base {
@@ -123,11 +226,77 @@
   }
   body {
     @apply bg-background text-foreground;
+    font-feature-settings: "cv11", "ss01";
+    text-rendering: optimizeLegibility;
   }
   html {
     @apply font-sans;
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  ::selection {
+    background: color-mix(in oklch, var(--primary) 22%, transparent);
+  }
+  /* Theme switches cross-fade surfaces instead of snapping. */
+  html.theme-transition,
+  html.theme-transition * {
+    transition: background-color 0.25s ease, border-color 0.25s ease, color 0.2s ease !important;
   }
 }
+
+@layer components {
+  /* Native <select>: same height, border, focus ring and elevation as Input, with a chevron. */
+  .field-select {
+    @apply border-input bg-background text-foreground shadow-control h-9 w-full min-w-0 cursor-pointer appearance-none rounded-lg border pr-8 pl-3 text-sm transition-[color,border-color,box-shadow] outline-none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-position: right 0.6rem center;
+    background-repeat: no-repeat;
+    background-size: 1rem;
+  }
+  .dark .field-select {
+    @apply bg-input/30;
+  }
+  .field-select:hover {
+    @apply border-foreground/25;
+  }
+  .field-select:focus-visible {
+    @apply border-ring ring-ring/40 ring-3;
+  }
+  .field-select:disabled {
+    @apply cursor-not-allowed opacity-50;
+  }
+  .field-select-sm {
+    @apply h-8 pr-7 pl-2.5 text-[13px];
+    background-position: right 0.45rem center;
+  }
+  /* Section label: small caps eyebrow used above grouped content. */
+  .eyebrow {
+    @apply text-muted-foreground text-[11px] font-semibold tracking-[0.08em] uppercase;
+  }
+}
+
+/* Comfortable density for reading-heavy work areas (Pipeline Studio). Raises the smallest type
+   step from 12px to 13px; Tailwind's text-xs reads these variables, so responsive variants such as
+   md:text-sm are unaffected. Declared as a utility so the compiler keeps it. */
+@utility density-comfortable {
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: calc(1.25 / 0.8125);
+}
+
+/* Respect reduced-motion preferences for every transition and animation. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* Syntax highlighting for generated code (highlight.js token classes). */
 .hljs-keyword,
 .hljs-built_in,

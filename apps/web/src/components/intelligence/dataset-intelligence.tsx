@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AlertTriangle, Ban, Lightbulb, Loader2, Sparkles } from "lucide-react";
 
-import { BasisBadge, Disclosure, FindingDetails, RecommendationEvidence } from "@/components/intelligence/evidence";
+import { BasisBadge, Disclosure, FindingCard, RecommendationEvidence } from "@/components/intelligence/evidence";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { ApiError } from "@/lib/api/client";
@@ -21,7 +21,7 @@ const SEVERITY_ORDER = { high: 0, medium: 1, low: 2, info: 3 } as const;
 /**
  * Dataset intelligence overview (M4.1): deterministic findings with their evidence basis and
  * coverage, and objective-aware recommendations. Read-only here; recommendations become
- * decisions in the Pipeline Builder, where nothing consequential is applied without approval.
+ * decisions in the Pipeline Studio, where nothing consequential is applied without approval.
  */
 export function DatasetIntelligence({ datasetId }: { datasetId: string }) {
   const [objective, setObjective] = useState<Objective>("general_cleaning");
@@ -67,7 +67,7 @@ export function DatasetIntelligence({ datasetId }: { datasetId: string }) {
             value={objective}
             onChange={(e) => setObjective(e.target.value as Objective)}
             aria-label="Business objective"
-            className="border-input bg-background h-8 rounded-md border px-2 text-sm"
+            className="field-select field-select-sm w-auto"
           >
             {OBJECTIVES.filter((o) => o.value !== "custom").map((o) => (
               <option key={o.value} value={o.value}>
@@ -110,7 +110,7 @@ function Overview({ data, refreshing }: { data: IntelligenceResponse; refreshing
           <Stat label="Findings" value={String(report.findings.length)} />
           <Stat label="Analysis time" value={report.resources.duration_ms != null ? `${(report.resources.duration_ms / 1000).toFixed(2)} s${data.cached ? " (cached)" : ""}` : "—"} />
           {!report.complete ? (
-            <p className="col-span-2 flex items-start gap-1.5 text-amber-700 sm:col-span-4 dark:text-amber-400">
+            <p className="col-span-2 flex items-start gap-1.5 text-warning-ink sm:col-span-4 dark:text-warning-ink">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               Partial analysis: {report.incomplete.join("; ")}. Nothing is claimed for the skipped parts.
             </p>
@@ -133,7 +133,7 @@ function Overview({ data, refreshing }: { data: IntelligenceResponse; refreshing
           <p className="text-muted-foreground text-xs">
             To apply them, describe your objective in the{" "}
             <Link href="/pipelines" className="text-foreground underline underline-offset-2">
-              Pipeline Builder
+              Pipeline Studio
             </Link>
             ; each consequential change is asked as a decision first.
           </p>
@@ -164,20 +164,16 @@ function Overview({ data, refreshing }: { data: IntelligenceResponse; refreshing
         {findings.length === 0 ? (
           <p className="text-muted-foreground text-xs">No issues or relationships were found in the analysed rows.</p>
         ) : (
-          <ul className="divide-y rounded-md border">
-            {findings.map((f) => (
-              <li key={f.id} className="space-y-1 p-3">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <p className="text-sm">{f.title}</p>
-                  <BasisBadge basis={f.basis} confidence={f.confidence} />
-                </div>
-                <p className="text-muted-foreground text-xs">{f.suggested_action}</p>
-                <Disclosure label="Evidence and limitations">
-                  <FindingDetails finding={f} />
-                </Disclosure>
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul className="grid gap-3 lg:grid-cols-2">
+              {findings.map((f) => (
+                <FindingCard key={f.id} finding={f} />
+              ))}
+            </ul>
+            <p className="text-muted-foreground text-xs">
+              Findings are observations, not changes. Nothing is applied to a pipeline without your explicit decision during planning.
+            </p>
+          </>
         )}
         {advisories.length ? (
           <p className="text-muted-foreground text-xs">
@@ -207,7 +203,7 @@ function RecommendationRow({ rec }: { rec: Recommendation }) {
         <div className="flex flex-wrap gap-1">
           <BasisBadge basis={rec.basis} confidence={rec.confidence} />
           {rec.requires_approval ? (
-            <Badge variant="outline" className="text-[11px] font-normal">
+            <Badge variant="outline" className="text-xs font-normal">
               Needs approval
             </Badge>
           ) : null}

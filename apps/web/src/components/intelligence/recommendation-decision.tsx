@@ -42,7 +42,7 @@ export function RecommendationDecision({
         <div className="flex flex-wrap gap-1">
           <BasisBadge basis={rec.basis} confidence={rec.confidence} />
           {rec.requires_approval ? (
-            <Badge variant="outline" className="gap-1 text-[11px] font-normal">
+            <Badge variant="outline" className="gap-1 text-xs font-normal">
               <ShieldAlert className="size-3" aria-hidden />
               Needs your approval
             </Badge>

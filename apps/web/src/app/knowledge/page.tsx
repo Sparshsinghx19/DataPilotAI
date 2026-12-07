@@ -6,7 +6,6 @@ import {
   KnowledgeWorkspace,
   KnowledgeWorkspaceFallback,
 } from "@/components/knowledge/knowledge-workspace";
-import { Badge } from "@/components/ui/badge";
 import { getModule } from "@/lib/navigation";
 
 export const metadata: Metadata = { title: "Knowledge Assistant" };
@@ -18,11 +17,7 @@ export default function KnowledgeAssistantPage() {
       <PageHeader
         title={platformModule.label}
         description={platformModule.summary}
-        meta={
-          <Badge variant="outline" className="text-xs">
-            Available
-          </Badge>
-        }
+        icon={platformModule.icon}
       />
       {/* The workspace reads ?conversation= with useSearchParams, which needs a Suspense boundary. */}
       <Suspense fallback={<KnowledgeWorkspaceFallback />}>

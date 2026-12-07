@@ -208,12 +208,12 @@ function DiffList({ diff }: { diff: SchemaDiff }) {
       ))}
       {diff.added.map((c) => (
         <li key={`a-${c}`}>
-          <span className="text-sky-700 dark:text-sky-400">Added</span> <span className="font-mono">{c}</span>
+          <span className="text-primary">Added</span> <span className="font-mono">{c}</span>
         </li>
       ))}
       {diff.changes.map((c) => (
         <li key={`c-${c.column}-${c.kind}`}>
-          <span className="text-amber-700 dark:text-amber-400">Changed {c.kind}</span> <span className="font-mono">{c.column}</span>:{" "}
+          <span className="text-warning-ink">Changed {c.kind}</span> <span className="font-mono">{c.column}</span>:{" "}
           {c.from} → {c.to}
         </li>
       ))}

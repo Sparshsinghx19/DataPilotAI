@@ -19,6 +19,7 @@ import {
   type FailurePolicySummary,
   type QualityPolicy,
 } from "@/lib/quality";
+import { cn } from "@/lib/utils";
 
 export interface PolicyDraft {
   mode: FailurePolicyMode;
@@ -35,8 +36,7 @@ export function toQualityPolicy(draft: PolicyDraft): QualityPolicy | null {
   return { failure_policy: draft.mode, rejection_threshold_percent: bp / 100 };
 }
 
-const selectClass =
-  "border-input bg-background focus-visible:ring-ring/50 h-9 w-full rounded-md border px-3 text-sm outline-none focus-visible:ring-3";
+const selectClass = "field-select";
 
 /**
  * Policy selector. `rows`: the profiled row count of a registered dataset, or null for
@@ -47,21 +47,27 @@ export function FailurePolicyFields({
   onChange,
   rows,
   idPrefix = "policy",
+  bare = false,
 }: {
   value: PolicyDraft;
   onChange: (value: PolicyDraft) => void;
   rows: number | null;
   idPrefix?: string;
+  /** Inside a titled form section: no frame, and the legend is for assistive technology only. */
+  bare?: boolean;
 }) {
   const info = policyInfo(value.mode);
   const bp = info?.threshold ? parsePercent(value.percent) : null;
   const invalid = Boolean(info?.threshold) && bp == null;
   return (
-    <fieldset className="space-y-3 rounded-lg border p-3" aria-describedby={`${idPrefix}-explain`}>
-      <legend className="flex items-center gap-1.5 px-1 text-sm font-medium">
+    <fieldset
+      className={cn("min-w-0 space-y-3", !bare && "rounded-xl border p-4")}
+      aria-describedby={`${idPrefix}-explain`}
+    >
+      <legend className={cn("flex items-center gap-1.5 px-1 text-sm font-medium", bare && "sr-only")}>
         <ShieldCheck className="size-4" aria-hidden /> Data quality &amp; failure policy
       </legend>
-      <div className="grid gap-3 sm:grid-cols-[1fr_10rem]">
+      <div className="grid gap-4 sm:grid-cols-[1fr_11rem]">
         <div className="space-y-1.5">
           <Label htmlFor={`${idPrefix}-mode`}>Pipeline failure policy</Label>
           <select
@@ -131,31 +137,31 @@ function PolicyFacts({
       ? `${percentText(bp)}%`
       : "?";
   return (
-    <div id={id} className="space-y-2 text-xs">
+    <div id={id} className="space-y-3 text-[13px] leading-relaxed">
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <div>
-          <dt className="text-muted-foreground">Input records</dt>
-          <dd className="font-medium tabular-nums">
+        <div className="bg-muted/40 rounded-lg border px-3 py-2.5">
+          <dt className="text-muted-foreground text-xs">Input records</dt>
+          <dd className="mt-0.5 text-sm font-semibold tabular-nums">
             {rows != null ? rows.toLocaleString() : "Unknown until runtime"}
           </dd>
         </div>
-        <div>
-          <dt className="text-muted-foreground">Configured threshold</dt>
-          <dd className="font-medium tabular-nums">
+        <div className="bg-muted/40 rounded-lg border px-3 py-2.5">
+          <dt className="text-muted-foreground text-xs">Configured threshold</dt>
+          <dd className="mt-0.5 text-sm font-semibold tabular-nums">
             {threshold && (legacy || bp != null) ? thresholdText : "No rejection limit"}
           </dd>
         </div>
-        <div>
-          <dt className="text-muted-foreground">Permitted rejected rows</dt>
-          <dd className="font-medium tabular-nums">
+        <div className="bg-muted/40 rounded-lg border px-3 py-2.5">
+          <dt className="text-muted-foreground text-xs">Permitted rejected rows</dt>
+          <dd className="mt-0.5 text-sm font-semibold tabular-nums">
             {limit != null ? limit.toLocaleString() : threshold ? "Computed at runtime" : "—"}
           </dd>
         </div>
-        <div>
-          <dt className="text-muted-foreground">
+        <div className="bg-muted/40 rounded-lg border px-3 py-2.5">
+          <dt className="text-muted-foreground text-xs">
             {mode === "reject_and_warn" ? "Warning at" : "Failure at"}
           </dt>
-          <dd className="font-medium tabular-nums">
+          <dd className="mt-0.5 text-sm font-semibold tabular-nums">
             {mode === "strict"
               ? "1 rejected row"
               : limit != null && rows != null

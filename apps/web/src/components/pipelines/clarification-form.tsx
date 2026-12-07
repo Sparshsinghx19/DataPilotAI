@@ -98,10 +98,10 @@ export function ClarificationForm({
     <form
       onSubmit={submit}
       aria-label="Clarification questions"
-      className="space-y-4 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4"
+      className="space-y-4 rounded-lg border border-warning/30 bg-warning/5 p-4"
     >
       <div className="flex items-start gap-2">
-        <CircleHelp className="mt-0.5 size-4 shrink-0 text-amber-600" aria-hidden />
+        <CircleHelp className="mt-0.5 size-4 shrink-0 text-warning-ink" aria-hidden />
         <div>
           <p className="text-sm font-medium">A few answers are needed before planning</p>
           <p className="text-muted-foreground text-xs">
@@ -167,7 +167,7 @@ export function ClarificationForm({
                           <span className={cn("block", q.id === "keep_columns" && "font-mono text-xs")}>
                             {o.label}
                             {q.suggested.includes(o.value) ? (
-                              <span className="text-muted-foreground ml-1 text-[10px] uppercase">suggested</span>
+                              <span className="text-muted-foreground ml-1 text-[11px] uppercase">suggested</span>
                             ) : null}
                           </span>
                           {o.description ? (
@@ -302,7 +302,7 @@ function DecisionSummary({
         <p className="text-muted-foreground mt-1">None yet.</p>
       )}
       {removed.length ? (
-        <p className="mt-1 text-amber-700 dark:text-amber-400">Columns removed from the output: {removed.join(", ")}</p>
+        <p className="mt-1 text-warning-ink">Columns removed from the output: {removed.join(", ")}</p>
       ) : null}
       <p className="text-muted-foreground mt-1">
         {rejected} kept as is · {undecided} undecided (not applied)

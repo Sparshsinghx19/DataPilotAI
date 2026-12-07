@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { AlertCircle, Layers, Loader2 } from "lucide-react";
+import { AlertCircle, Box, ListChecks, Loader2, ShieldCheck, Stamp } from "lucide-react";
 
 import { useAuth } from "@/components/auth/auth-provider";
+import { BrandMark } from "@/components/layout/brand";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -66,14 +67,37 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   }
 
   return (
-    <div className="bg-muted/30 flex min-h-svh flex-col items-center justify-center px-4 py-10">
-      <div className="mb-6 flex items-center gap-2">
-        <span className="bg-primary text-primary-foreground flex size-8 items-center justify-center rounded-md">
-          <Layers className="size-4" aria-hidden />
-        </span>
+    <div className="grid min-h-svh lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+      <aside className="bg-canvas relative hidden overflow-hidden border-r lg:flex lg:flex-col lg:justify-between lg:p-12">
+        <div className="brand-gradient pointer-events-none absolute -top-40 -left-40 size-[28rem] rounded-full opacity-[0.14] blur-3xl" aria-hidden />
+        <div className="relative flex items-center gap-2.5">
+          <BrandMark />
+          <span className="text-base font-semibold tracking-tight">DataPilot AI</span>
+        </div>
+        <div className="relative max-w-md">
+          <h2 className="text-3xl leading-tight font-semibold tracking-tight text-balance">Governed data pipelines, from requirement to approved run.</h2>
+          <ul className="mt-8 space-y-5">
+            {PRINCIPLES.map((p) => (
+              <li key={p.title} className="flex gap-3.5">
+                <span className="bg-card text-primary ring-foreground/[0.08] shadow-card flex size-9 shrink-0 items-center justify-center rounded-lg ring-1">
+                  <p.icon className="size-4" aria-hidden />
+                </span>
+                <span>
+                  <span className="block text-sm font-semibold">{p.title}</span>
+                  <span className="text-muted-foreground block text-[13px] leading-relaxed">{p.text}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <p className="text-muted-foreground relative text-xs">Each workspace is isolated. Your documents and datasets are visible only to its members.</p>
+      </aside>
+      <main className="flex flex-col items-center justify-center px-4 py-10">
+      <div className="mb-6 flex items-center gap-2.5 lg:hidden">
+        <BrandMark />
         <span className="text-base font-semibold tracking-tight">DataPilot AI</span>
       </div>
-      <Card className="w-full max-w-sm">
+      <Card className="animate-fade-up w-full max-w-sm">
         <CardHeader>
           <CardTitle className="text-lg">{isRegister ? "Create your account" : "Sign in"}</CardTitle>
           <CardDescription>
@@ -168,6 +192,14 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
           </p>
         </CardContent>
       </Card>
+      </main>
     </div>
   );
 }
+
+const PRINCIPLES = [
+  { icon: ListChecks, title: "Structured plans, allowlisted operations", text: "The model proposes a typed specification. Deterministic code validates and compiles it." },
+  { icon: ShieldCheck, title: "Validated before it can run", text: "Requirement coverage, policy compliance and synthetic tests decide readiness." },
+  { icon: Stamp, title: "Your approval is required", text: "Nothing executes without a recorded approval of the exact version." },
+  { icon: Box, title: "Isolated execution", text: "Runs happen in a restricted sandbox with no network access." },
+];

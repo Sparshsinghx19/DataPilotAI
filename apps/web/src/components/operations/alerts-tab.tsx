@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CheckCheck } from "lucide-react";
+import { Check, CheckCheck, CheckCircle2, CircleAlert, Eye } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -31,6 +31,13 @@ const CATEGORY: Record<string, string> = {
   volume_change: "Volume change",
   worker_unavailable: "Worker unavailable",
 };
+
+const SEVERITY_RANK: Record<string, number> = { critical: 0, warning: 1, info: 2 };
+const GROUPS = [
+  { status: "open", label: "Open", hint: "Needs attention", icon: CircleAlert, tone: "text-destructive" },
+  { status: "acknowledged", label: "Acknowledged", hint: "Seen; still unresolved", icon: Eye, tone: "text-warning" },
+  { status: "resolved", label: "Resolved", hint: "Closed by you or by a later successful run", icon: CheckCircle2, tone: "text-success" },
+] as const;
 
 export function AlertsTab({ onCountsChanged }: { onCountsChanged?: () => void }) {
   const [status, setStatus] = useState<AlertStatus | "unresolved" | "">("unresolved");
@@ -86,18 +93,36 @@ export function AlertsTab({ onCountsChanged }: { onCountsChanged?: () => void })
       {alerts.data && alerts.data.total === 0 ? (
         <Empty>{status === "unresolved" ? "No open alerts." : "No alerts match these filters."}</Empty>
       ) : (
-        <ul className="space-y-3">
-          {(alerts.data?.items ?? []).map((a) => (
-            <AlertCard
-              key={a.id}
-              alert={a}
-              onChanged={() => {
-                alerts.refresh();
-                onCountsChanged?.();
-              }}
-            />
-          ))}
-        </ul>
+        <div className="space-y-6">
+          {GROUPS.map((g) => {
+            const items = (alerts.data?.items ?? [])
+              .filter((a) => a.status === g.status)
+              .sort((x, y) => SEVERITY_RANK[x.severity] - SEVERITY_RANK[y.severity] || y.last_seen_at.localeCompare(x.last_seen_at));
+            if (!items.length) return null;
+            return (
+              <section key={g.status} aria-label={`${g.label} alerts`}>
+                <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
+                  <g.icon className={cn("size-4", g.tone)} aria-hidden />
+                  {g.label}
+                  <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-xs font-medium tabular-nums">{items.length}</span>
+                  <span className="text-muted-foreground text-xs font-normal">{g.hint}</span>
+                </h3>
+                <ul className="space-y-3">
+                  {items.map((a) => (
+                    <AlertCard
+                      key={a.id}
+                      alert={a}
+                      onChanged={() => {
+                        alerts.refresh();
+                        onCountsChanged?.();
+                      }}
+                    />
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
+        </div>
       )}
       {alerts.data && alerts.data.total > 50 ? (
         <div className="flex justify-end gap-2">
@@ -134,7 +159,19 @@ function AlertCard({ alert: a, onChanged }: { alert: Alert; onChanged: () => voi
   };
 
   return (
-    <li className={cn("rounded-lg border p-4", a.status === "resolved" && "opacity-75")}>
+    <li
+      className={cn(
+        "panel relative overflow-hidden p-4 pl-5",
+        a.status === "resolved" && "opacity-75",
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "absolute inset-y-0 left-0 w-1",
+          a.status === "resolved" ? "bg-muted-foreground/30" : a.severity === "critical" ? "bg-destructive" : a.severity === "warning" ? "bg-warning" : "bg-primary",
+        )}
+      />
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">

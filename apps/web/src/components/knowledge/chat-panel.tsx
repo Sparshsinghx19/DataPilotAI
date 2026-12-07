@@ -307,7 +307,7 @@ export function ChatPanel({
           </p>
         ) : null}
         {disabledReason ? (
-          <p className="text-[11px] text-amber-700 dark:text-amber-400">{disabledReason}</p>
+          <p className="text-[11px] text-warning-ink">{disabledReason}</p>
         ) : null}
         <label htmlFor="knowledge-question" className="sr-only">
           Question

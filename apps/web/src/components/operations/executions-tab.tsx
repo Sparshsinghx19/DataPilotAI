@@ -407,7 +407,7 @@ export function ExecutionDetail({
 
               <section className="flex flex-wrap gap-3 border-t pt-3 text-xs">
                 <Link className="underline-offset-4 hover:underline" href={`/pipelines?pipeline=${run.pipeline_id}&version=${run.version}`}>
-                  Open in Pipeline Builder
+                  Open in Pipeline Studio
                 </Link>
                 <OpsLink tab="lineage" params={{ kind: "execution", id: run.id }}>
                   View lineage

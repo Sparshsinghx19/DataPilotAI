@@ -29,9 +29,9 @@ function StatusDot({ tone }: { tone: Tone }) {
       aria-hidden
       className={cn(
         "inline-block size-2 shrink-0 rounded-full",
-        tone === "ok" && "bg-emerald-500",
+        tone === "ok" && "bg-success",
         tone === "error" && "bg-red-500",
-        tone === "pending" && "bg-amber-400",
+        tone === "pending" && "bg-warning",
       )}
     />
   );
@@ -105,7 +105,12 @@ export function SystemStatus({ className }: { className?: string }) {
         </div>
         {state.kind === "failed" ? (
           <p className="text-muted-foreground mt-3 text-xs">
-            {state.error.message} Expected at <code className="font-mono">{publicConfig.apiBaseUrl}</code>.
+            {state.error.message}
+            {state.error.code === "api_unavailable" ? null : (
+              <>
+                {" "}Expected at <code className="font-mono">{publicConfig.apiBaseUrl}</code>.
+              </>
+            )}
           </p>
         ) : null}
         <div className="mt-4 flex items-center justify-between gap-3">

@@ -20,7 +20,7 @@ export function DocumentStatusBadge({ status }: { status: DocumentStatus }) {
     return (
       <Badge
         variant="outline"
-        className="border-emerald-500/20 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-400"
+        className="border-success/20 bg-success/10 text-[10px] text-success"
       >
         {LABELS[status]}
       </Badge>

@@ -1,26 +1,24 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 
 import { PageHeader } from "@/components/common/page-header";
 import { PipelineBuilder } from "@/components/pipelines/pipeline-builder";
-import { Badge } from "@/components/ui/badge";
 import { getModule } from "@/lib/navigation";
 
-export const metadata: Metadata = { title: "Pipeline Builder" };
+export const metadata: Metadata = { title: "Pipeline Studio" };
 
-export default function PipelineBuilderPage() {
+export default function PipelineStudioPage() {
   const platformModule = getModule("/pipelines");
   return (
     <>
       <PageHeader
         title={platformModule.label}
-        description="Design data pipelines from natural-language requirements, validate transformations against enterprise policies, and execute approved pipelines in an isolated environment. Generate portable code for pandas, PostgreSQL SQL, PySpark and YAML, with managed execution available for pandas. Code you download runs on your own infrastructure; managed execution runs only after a recorded human approval."
-        meta={
-          <Badge variant="outline" className="text-xs">
-            AI-powered planning, validation and execution
-          </Badge>
-        }
+        icon={platformModule.icon}
+        description="Plan from a requirement, inspect the workflow, validate it against your policies, then approve and run it in an isolated sandbox. Nothing runs without your recorded approval."
       />
-      <PipelineBuilder />
+      <Suspense>
+        <PipelineBuilder />
+      </Suspense>
     </>
   );
 }

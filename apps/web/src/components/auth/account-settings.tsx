@@ -22,7 +22,7 @@ function NoticeLine({ notice }: { notice: Notice }) {
   return (
     <p
       role={notice.kind === "error" ? "alert" : "status"}
-      className={notice.kind === "error" ? "text-destructive text-sm" : "flex items-center gap-1.5 text-sm text-emerald-700 dark:text-emerald-400"}
+      className={notice.kind === "error" ? "text-destructive text-sm" : "flex items-center gap-1.5 text-sm text-success"}
     >
       {notice.kind === "ok" ? <CheckCircle2 className="size-4" aria-hidden /> : null}
       {notice.text}
