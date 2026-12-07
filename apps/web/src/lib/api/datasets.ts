@@ -1,4 +1,4 @@
-import { ApiError, apiRequest, isErrorResponse, sessionHeaders, toApiError } from "@/lib/api/client";
+import { ApiError, apiRequest, apiUrl, isErrorResponse, sessionHeaders, toApiError } from "@/lib/api/client";
 import type {
   Dataset,
   DatasetListResponse,
@@ -6,7 +6,6 @@ import type {
   DatasetQualityResponse,
   DatasetSchemaResponse,
 } from "@/lib/api/types";
-import { publicConfig } from "@/lib/config";
 
 export function listDatasets(
   params?: { limit?: number; offset?: number },
@@ -48,7 +47,7 @@ export async function uploadDataset(file: File, name?: string): Promise<Dataset>
     formData.append("name", name.trim());
   }
 
-  const url = `${publicConfig.apiBaseUrl}/api/v1/datasets`;
+  const url = apiUrl("/api/v1/datasets");
   const timeoutSignal = AbortSignal.timeout(60_000); // 60s for larger uploads
 
   let response: Response;

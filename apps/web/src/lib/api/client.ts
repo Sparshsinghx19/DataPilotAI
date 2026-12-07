@@ -40,6 +40,32 @@ export class ApiError extends Error {
   }
 }
 
+const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/i;
+
+/**
+ * Why the configured API cannot serve this page, or null when it can. A hosted page must never
+ * call a loopback API: that would reach the visitor's own machine, not DataPilot.
+ */
+export function apiUnavailableReason(base = publicConfig.apiBaseUrl): string | null {
+  if (!base) return "The DataPilot API is not configured for this deployment.";
+  if (typeof window === "undefined") return null;
+  try {
+    if (LOOPBACK.test(new URL(base).hostname) && !LOOPBACK.test(window.location.hostname)) {
+      return "The DataPilot API is not available for this deployment.";
+    }
+  } catch {
+    return "The DataPilot API address is invalid.";
+  }
+  return null;
+}
+
+/** Absolute API URL for a path; throws `api_unavailable` instead of calling a missing backend. */
+export function apiUrl(path: string): string {
+  const reason = apiUnavailableReason();
+  if (reason) throw new ApiError(reason, "api_unavailable", null);
+  return `${publicConfig.apiBaseUrl}${path}`;
+}
+
 export interface ApiRequestOptions extends RequestInit {
   /** Non-2xx statuses whose body is still a valid `T` (e.g. 503 from the readiness probe). */
   acceptStatuses?: number[];
@@ -64,7 +90,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   ) {
     throw new ApiError("Authentication required.", "unauthenticated", 401);
   }
-  const url = `${publicConfig.apiBaseUrl}${path}`;
+  const url = apiUrl(path);
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
 
   let response: Response;

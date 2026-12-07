@@ -1,5 +1,4 @@
-import { ApiError, apiRequest, isErrorResponse, sessionHeaders, toApiError } from "@/lib/api/client";
-import { publicConfig } from "@/lib/config";
+import { ApiError, apiRequest, apiUrl, isErrorResponse, sessionHeaders, toApiError } from "@/lib/api/client";
 
 /** Mirrors app/schemas/execution.py (Milestone 6). */
 export type ExecutionStatus =
@@ -262,7 +261,7 @@ export function saveAsDataset(id: string, name: string | null): Promise<{ datase
 }
 
 export async function downloadExecutionFile(id: string, what: "output" | "rejected"): Promise<{ blob: Blob; filename: string }> {
-  const response = await fetch(`${publicConfig.apiBaseUrl}${exec(id)}/${what}/download`, {
+  const response = await fetch(apiUrl(`${exec(id)}/${what}/download`), {
     credentials: "include",
     headers: sessionHeaders("GET"),
     signal: AbortSignal.timeout(120_000),

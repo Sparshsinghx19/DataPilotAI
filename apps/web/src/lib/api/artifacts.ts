@@ -1,5 +1,4 @@
-import { publicConfig } from "@/lib/config";
-import { ApiError, apiRequest, isErrorResponse, sessionHeaders, toApiError } from "@/lib/api/client";
+import { ApiError, apiRequest, apiUrl, isErrorResponse, sessionHeaders, toApiError } from "@/lib/api/client";
 
 /** Mirrors app/schemas/artifact.py (Milestone 4 compiler). */
 export type CompileTarget = "pandas" | "sql" | "pyspark" | "yaml";
@@ -82,7 +81,7 @@ export function deleteArtifact(pipelineId: string, artifactId: string): Promise<
 /** Downloads the portable package (zip). The API refuses review-required versions (409). */
 export async function downloadPackage(pipelineId: string, artifactId: string): Promise<{ blob: Blob; filename: string }> {
   const response = await fetch(
-    `${publicConfig.apiBaseUrl}${base(pipelineId)}/artifacts/${encodeURIComponent(artifactId)}/package`,
+    apiUrl(`${base(pipelineId)}/artifacts/${encodeURIComponent(artifactId)}/package`),
     { credentials: "include", headers: sessionHeaders("GET"), signal: AbortSignal.timeout(60_000) },
   ).catch(() => {
     throw new ApiError("The API could not be reached.", "network_error", null);

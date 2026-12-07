@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiRequest } from "@/lib/api/client";
+import { ApiError, apiRequest, apiUnavailableReason } from "@/lib/api/client";
 
 const HEALTH = "/api/v1/health/live"; // exempt from the session check
 
@@ -67,5 +67,33 @@ describe("apiRequest body handling", () => {
     });
     const err = await failure(apiRequest(HEALTH));
     expect(err.code).toBe("network_error");
+  });
+});
+
+describe("apiUnavailableReason", () => {
+  it("refuses a missing API address and never calls fetch", async () => {
+    expect(apiUnavailableReason("")).toMatch(/not configured/);
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    vi.resetModules();
+    vi.doMock("@/lib/config", () => ({ publicConfig: { apiBaseUrl: "" } }));
+    const client = await import("@/lib/api/client");
+    const err = await client.apiRequest(HEALTH).catch((e: unknown) => e);
+    expect((err as { code?: string }).code).toBe("api_unavailable");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    vi.doUnmock("@/lib/config");
+    vi.unstubAllGlobals();
+  });
+
+  it("refuses a loopback API from a hosted page but allows it locally", () => {
+    expect(apiUnavailableReason("http://localhost:8000")).toBeNull(); // jsdom runs on localhost
+    const original = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { hostname: "datapilot.vercel.app" } });
+    try {
+      expect(apiUnavailableReason("http://localhost:8000")).toMatch(/not available/);
+      expect(apiUnavailableReason("https://api.example.com")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: original });
+    }
   });
 });
