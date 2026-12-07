@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -37,7 +38,14 @@ async def seed_identity(
 ) -> None:
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     async with sessions() as session:
-        session.add(User(id=user_id, email=email, password_hash=_hash(password)))
+        session.add(
+            User(
+                id=user_id,
+                email=email,
+                password_hash=_hash(password),
+                email_verified_at=datetime.now(UTC),  # seeded accounts are confirmed
+            )
+        )
         session.add(
             Workspace(
                 id=workspace_id,
@@ -68,4 +76,6 @@ def register(client: TestClient, email: str, password: str = SECOND_PASSWORD) ->
         headers={"X-DataPilot-Client": "web"},
     )
     assert response.status_code == 201, response.text
-    return response.json()
+    body = response.json()
+    assert body["verification_required"] is False
+    return body["session"]

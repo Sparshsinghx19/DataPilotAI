@@ -344,7 +344,7 @@ class HistoryTurn:
     content: str
 
 
-AnswerStatus = Literal["answered", "insufficient_context"]
+AnswerStatus = Literal["answered", "insufficient_context", "retrieval_only"]
 
 
 @dataclass(frozen=True)

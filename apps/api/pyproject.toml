@@ -15,8 +15,6 @@ dependencies = [
     "python-multipart>=0.0.34",
     "pandas>=3.1.1",
     "pypdf>=6",
-    "chromadb>=1.0",
-    "sentence-transformers>=5",
     "httpx2>=2.16",
     "argon2-cffi>=23.1",
     "boto3>=1.35",
@@ -25,9 +23,18 @@ dependencies = [
     "rq>=2.0",
     "croniter>=6.0",
     "tzdata>=2024.1",
+    "fastembed>=0.7",
+    "psycopg[binary]>=3.2",
 ]
 
 [dependency-groups]
+# Local-only machine learning backends (PyTorch embeddings, embedded ChromaDB). Installed by
+# default for development and tests; hosted deployments use EMBEDDING_BACKEND=onnx and
+# VECTOR_BACKEND=pgvector and install with --no-group local-ml (see docs/deployment.md).
+local-ml = [
+    "chromadb>=1.0",
+    "sentence-transformers>=5",
+]
 dev = [
     "pytest>=8.3",
     "ruff>=0.8",
@@ -40,6 +47,7 @@ dev = [
 
 [tool.uv]
 package = false
+default-groups = ["dev", "local-ml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

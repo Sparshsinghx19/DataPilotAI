@@ -61,7 +61,9 @@ def output_key(workspace_id: UUID, execution_id: UUID, name: str) -> str:
 async def capabilities(settings: Settings) -> dict[str, Any]:
     sandbox = create_sandbox(settings)
     reason = (
-        "Execution is disabled (EXECUTION_SANDBOX=disabled)."
+        "Managed execution is not available on this deployment: it needs an isolated "
+        "container runner, which this hosting does not provide. Download the package to run "
+        "it on your own infrastructure."
         if sandbox is None
         else await asyncio.to_thread(sandbox.check)
     )

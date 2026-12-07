@@ -74,6 +74,13 @@ class Workspace(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now, server_default=func.now()
     )
+    # Opt-in to sending document excerpts/policy notes to an external LLM (LLM_EXTERNAL).
+    external_ai_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    external_ai_consent_by: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
 
     def __init__(self, **kwargs: Any) -> None:
         kwargs.setdefault("id", uuid4())

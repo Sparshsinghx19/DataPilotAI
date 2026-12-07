@@ -69,6 +69,17 @@ _ALERT_CATEGORY = {
 _TRANSIENT_SUBMIT = {"quota_exceeded", "execution_queue_full", "execution_unavailable"}
 
 
+def _require_scheduling(settings: Settings) -> None:
+    """No scheduler process on this deployment: refuse instead of accepting dead schedules."""
+    if not settings.scheduling_enabled:
+        raise AppError(
+            "Scheduling is not available on this deployment (no scheduler service runs). "
+            "Existing schedules can still be paused, disabled or archived.",
+            code="scheduling_unavailable",
+            status_code=503,
+        )
+
+
 def _not_found() -> AppError:
     return AppError("Schedule not found.", code="not_found", status_code=404)
 
@@ -321,6 +332,7 @@ async def create(
     ctx: WorkspaceContext,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
+    _require_scheduling(settings)
     now = datetime.now(UTC)
     timing = _timing(payload, settings, now)
     approval = await _valid_approval(session, storage, settings, ctx, payload["approval_id"])
@@ -468,6 +480,7 @@ async def set_state(
         row.state_code = None
         row.state_reason = None
     elif action == "resume":
+        _require_scheduling(settings)
         if row.state not in RESUMABLE:
             raise AppError(
                 f"A {row.state} schedule cannot be resumed.", code="invalid_state", status_code=409

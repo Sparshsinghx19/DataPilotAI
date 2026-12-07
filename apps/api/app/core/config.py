@@ -25,6 +25,17 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 LogFormat = Literal["json", "console"]
 
 
+def _is_local_host(host: str) -> bool:
+    """Loopback or private-network address: TLS is the operator's choice there (e.g. Compose)."""
+    if host in {"localhost", "postgres", "redis"}:
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_private
+
+
 class Settings(BaseSettings):
     """Typed runtime configuration. Construct via :func:`get_settings` in application code."""
 
@@ -52,12 +63,22 @@ class Settings(BaseSettings):
     postgres_user: str = "datapilot"
     postgres_password: SecretStr
     postgres_db: str = "datapilot"
+    postgres_ssl: bool = Field(
+        default=False,
+        description="Verified TLS to PostgreSQL (hosted databases such as Neon). Production "
+        "refuses plaintext connections to a non-local host.",
+    )
 
     # --- Redis -------------------------------------------------------------
     redis_host: str = "127.0.0.1"
     redis_port: int = Field(default=6379, ge=1, le=65535)
     redis_password: SecretStr | None = None
     redis_db: int = Field(default=0, ge=0)
+    redis_ssl: bool = Field(
+        default=False,
+        description="Verified TLS to Redis (hosted Redis such as Upstash). Production refuses "
+        "plaintext connections to a non-local host.",
+    )
 
     # --- Health checks -----------------------------------------------------
     health_check_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
@@ -81,6 +102,10 @@ class Settings(BaseSettings):
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_batch_size: int = Field(default=32, ge=1, le=512)
     embedding_device: str = "cpu"
+    # sentence_transformers: PyTorch (local development default). onnx: the same model run with
+    # ONNX Runtime via fastembed (identical vectors, ~5x less memory; small hosted instances).
+    embedding_backend: Literal["sentence_transformers", "onnx"] = "sentence_transformers"
+    embedding_threads: int | None = Field(default=None, ge=1, le=64)
     chroma_persist_dir: Path = Field(default=REPO_ROOT / "storage" / "chroma")
     chroma_collection_name: str = Field(
         default="datapilot_knowledge", pattern=r"^[a-zA-Z0-9_-]{3,63}$"
@@ -126,6 +151,21 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(default=1, ge=0, le=5)
     llm_temperature: float = Field(default=0.1, ge=0, le=2)
     llm_max_tokens: int = Field(default=800, ge=16, le=8192)
+    llm_external: bool = Field(
+        default=False,
+        description="The LLM endpoint is operated by a third party (e.g. Groq). Document "
+        "excerpts and policy notes are then sent only for workspaces that opted in "
+        "(external AI consent); without consent, answers are retrieval-only. Local or private "
+        "endpoints (Ollama, self-hosted) leave this false.",
+    )
+    llm_provider_label: str = Field(
+        default="the configured AI provider",
+        max_length=80,
+        description="Provider name shown in the consent disclosure, e.g. Groq.",
+    )
+    global_ai_requests_per_day: int = Field(
+        default=0, ge=0, description="Deployment-wide LLM calls per UTC day; 0 = unlimited."
+    )
 
     # --- Authentication & sessions (Milestone 2.5) -------------------------
     session_cookie_secure: bool | None = Field(
@@ -273,8 +313,59 @@ class Settings(BaseSettings):
     operations_retention_days: int = Field(default=180, ge=7, le=3650)
     monitoring_max_rules_per_workspace: int = Field(default=50, ge=1, le=500)
 
+    # --- Registration, email verification and bot protection (M8) -----------
+    registration_enabled: bool = Field(
+        default=True,
+        description="Self-service sign-up. Production requires email verification, an email "
+        "sender, bot protection and a global daily cap before it may be enabled.",
+    )
+    require_email_verification: bool = Field(
+        default=False, description="Sign-in requires a verified email address."
+    )
+    email_backend: Literal["none", "console", "brevo"] = Field(
+        default="none",
+        description="none: no email (verification and reset unavailable); console: log a "
+        "redacted notice (development); brevo: Brevo transactional API.",
+    )
+    brevo_api_key: SecretStr | None = None
+    email_from_address: str | None = None
+    email_from_name: str = Field(default="DataPilot AI", max_length=80)
+    public_app_url: str = Field(
+        default="http://localhost:3000",
+        description="Browser origin of the web app, used to build links in emails.",
+    )
+    email_verification_ttl_hours: int = Field(default=24, ge=1, le=168)
+    password_reset_ttl_minutes: int = Field(default=30, ge=5, le=240)
+    turnstile_site_key: str | None = None
+    turnstile_secret_key: SecretStr | None = None
+    global_registrations_per_day: int = Field(
+        default=0, ge=0, description="Deployment-wide sign-ups per UTC day; 0 = unlimited."
+    )
+    global_emails_per_day: int = Field(
+        default=0, ge=0, description="Deployment-wide emails per UTC day; 0 = unlimited."
+    )
+    rate_limit_email_per_address: int = Field(default=3, ge=1)
+    rate_limit_email_window_seconds: int = Field(default=3600, ge=60)
+    rate_limit_recovery_per_ip: int = Field(default=10, ge=1)
+    rate_limit_recovery_window_seconds: int = Field(default=3600, ge=60)
+
+    # --- Trusted frontend proxy (M8) -------------------------------------------
+    proxy_shared_secret: SecretStr | None = Field(
+        default=None,
+        description="Shared secret the web app's same-origin API proxy sends in "
+        "X-DataPilot-Proxy-Auth. Only with it is X-DataPilot-Client-IP trusted as the client "
+        "address (rate limits). Server-side only; never a NEXT_PUBLIC_ variable.",
+    )
+
+    # --- Scheduling availability (M8) -----------------------------------------
+    scheduling_enabled: bool = Field(
+        default=True,
+        description="False when no scheduler process runs (e.g. free hosting): creating or "
+        "resuming schedules is refused instead of accepting runs that never happen.",
+    )
+
     # --- Backends (production requires the P1 implementations) -------------
-    vector_backend: Literal["chroma"] = "chroma"
+    vector_backend: Literal["chroma", "pgvector"] = "chroma"
     storage_backend: Literal["local", "s3"] = "local"
     s3_bucket: str | None = None
     s3_prefix: str = Field(default="", max_length=200, pattern=r"^[A-Za-z0-9/_.-]*$")
@@ -350,6 +441,11 @@ class Settings(BaseSettings):
         "s3_access_key_id",
         "s3_secret_access_key",
         "s3_server_side_encryption",
+        "brevo_api_key",
+        "email_from_address",
+        "turnstile_site_key",
+        "turnstile_secret_key",
+        "proxy_shared_secret",
         mode="before",
     )
     @classmethod
@@ -382,6 +478,16 @@ class Settings(BaseSettings):
             raise ValueError("RAG_TOP_K must not exceed RAG_MAX_TOP_K")
         if self.session_idle_days > self.session_absolute_days:
             raise ValueError("SESSION_IDLE_DAYS must not exceed SESSION_ABSOLUTE_DAYS")
+        if self.email_backend == "brevo" and (
+            self.brevo_api_key is None or not self.email_from_address
+        ):
+            raise ValueError("EMAIL_BACKEND=brevo requires BREVO_API_KEY and EMAIL_FROM_ADDRESS")
+        if self.require_email_verification and self.email_backend == "none":
+            raise ValueError("REQUIRE_EMAIL_VERIFICATION needs an EMAIL_BACKEND")
+        if (self.turnstile_site_key is None) != (self.turnstile_secret_key is None):
+            raise ValueError("Set both TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY, or neither")
+        if not self.public_app_url.startswith(("http://", "https://")):
+            raise ValueError("PUBLIC_APP_URL must start with http:// or https://")
         if self.storage_backend == "s3":
             if not self.s3_bucket:
                 raise ValueError("STORAGE_BACKEND=s3 requires S3_BUCKET")
@@ -424,9 +530,47 @@ class Settings(BaseSettings):
             problems.append("REDIS_PASSWORD must be set to a non-placeholder value")
         if self.execution_sandbox == "process":
             problems.append("EXECUTION_SANDBOX=process is not an isolation boundary; use docker")
+        if not self.postgres_ssl and not _is_local_host(self.postgres_host):
+            problems.append("POSTGRES_SSL must be true for a non-local database host")
+        if not self.redis_ssl and not _is_local_host(self.redis_host):
+            problems.append("REDIS_SSL must be true for a non-local Redis host")
+        if not self.public_app_url.startswith("https://"):
+            problems.append("PUBLIC_APP_URL must be https://")
+        if self.email_backend == "console":
+            problems.append("EMAIL_BACKEND=console logs links; use brevo or none")
+        if self.llm_external and self.global_ai_requests_per_day == 0:
+            problems.append("LLM_EXTERNAL requires GLOBAL_AI_REQUESTS_PER_DAY > 0")
+        if self.registration_enabled:
+            missing = [
+                name
+                for name, ok in (
+                    ("REQUIRE_EMAIL_VERIFICATION=true", self.require_email_verification),
+                    ("EMAIL_BACKEND=brevo", self.email_backend == "brevo"),
+                    ("TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY", self.turnstile_configured),
+                    ("GLOBAL_REGISTRATIONS_PER_DAY > 0", self.global_registrations_per_day > 0),
+                    ("GLOBAL_EMAILS_PER_DAY > 0", self.global_emails_per_day > 0),
+                )
+                if not ok
+            ]
+            if missing:
+                problems.append(
+                    "REGISTRATION_ENABLED requires "
+                    + ", ".join(missing)
+                    + " (or set REGISTRATION_ENABLED=false)"
+                )
         if problems:
             raise ValueError("Insecure production configuration: " + "; ".join(problems))
         return self
+
+    @property
+    def turnstile_configured(self) -> bool:
+        return bool(self.turnstile_site_key) and self.turnstile_secret_key is not None
+
+    @property
+    def email_configured(self) -> bool:
+        if self.email_backend == "brevo":
+            return self.brevo_api_key is not None and bool(self.email_from_address)
+        return self.email_backend == "console"
 
     @property
     def cookie_secure(self) -> bool:

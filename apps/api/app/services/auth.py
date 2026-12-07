@@ -28,7 +28,7 @@ from app.core.security import (
     password_needs_rehash,
     verify_password,
 )
-from app.models.identity import AuthSession, User, Workspace, WorkspaceMember
+from app.models.identity import AuthSession, EmailToken, User, Workspace, WorkspaceMember
 from app.schemas.auth import SessionResponse, UserResponse, WorkspaceResponse
 
 logger = logging.getLogger(__name__)
@@ -123,6 +123,16 @@ async def register_user(
         raise _email_taken() from None
     logger.info("User registered", extra={"user_id": str(user.id)})
     return user
+
+
+async def find_user_by_email(session: AsyncSession, email: str) -> User | None:
+    """Active user for an address, or None (invalid syntax, unknown or disabled)."""
+    try:
+        normalized = normalize_email(email)
+    except AppError:
+        return None
+    user = await session.scalar(select(User).where(User.email == normalized))
+    return user if user is not None and user.disabled_at is None else None
 
 
 def _email_taken() -> AppError:
@@ -320,3 +330,108 @@ async def change_password(
     await session.flush()
     await revoke_all_sessions(session, user.id)
     logger.info("Password changed", extra={"user_id": str(user.id)})
+
+
+# --------------------------------------------------------------------------------------------
+# Email verification and password reset (single-use, hashed, expiring tokens)
+# --------------------------------------------------------------------------------------------
+
+_TOKEN_TTL = {
+    "verify_email": lambda s: timedelta(hours=s.email_verification_ttl_hours),
+    "password_reset": lambda s: timedelta(minutes=s.password_reset_ttl_minutes),
+}
+
+
+def _invalid_token() -> AppError:
+    return AppError(
+        "This link is invalid or has expired. Request a new one.",
+        code="invalid_token",
+        status_code=400,
+    )
+
+
+async def issue_email_token(
+    session: AsyncSession, settings: Settings, user: User, purpose: str
+) -> str:
+    """Create a token for ``purpose``; earlier unused tokens of that purpose stop working."""
+    now = _now()
+    await session.execute(
+        update(EmailToken)
+        .where(
+            EmailToken.user_id == user.id,
+            EmailToken.purpose == purpose,
+            EmailToken.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
+    token = new_session_token()
+    session.add(
+        EmailToken(
+            user_id=user.id,
+            purpose=purpose,
+            token_hash=hash_token(token),
+            expires_at=now + _TOKEN_TTL[purpose](settings),
+            created_at=now,
+        )
+    )
+    await session.commit()
+    return token
+
+
+async def _consume_email_token(session: AsyncSession, raw: str, purpose: str) -> User:
+    if not raw or len(raw) > 256:
+        raise _invalid_token()
+    found = (
+        await session.execute(
+            select(EmailToken, User)
+            .join(User, User.id == EmailToken.user_id)
+            .where(EmailToken.token_hash == hash_token(raw), EmailToken.purpose == purpose)
+        )
+    ).first()
+    if found is None:
+        raise _invalid_token()
+    token, user = found
+    if (
+        token.used_at is not None
+        or _aware(token.expires_at) <= _now()
+        or user.disabled_at is not None
+    ):
+        raise _invalid_token()
+    # Conditional update: of two concurrent uses, exactly one succeeds.
+    claimed = await session.execute(
+        update(EmailToken)
+        .where(EmailToken.id == token.id, EmailToken.used_at.is_(None))
+        .values(used_at=_now())
+    )
+    if claimed.rowcount != 1:  # type: ignore[attr-defined]
+        await session.rollback()
+        raise _invalid_token()
+    return user
+
+
+async def verify_email(session: AsyncSession, raw_token: str) -> User:
+    user = await _consume_email_token(session, raw_token, "verify_email")
+    if user.email_verified_at is None:
+        user.email_verified_at = _now()
+    await session.commit()
+    logger.info("Email verified", extra={"user_id": str(user.id)})
+    return user
+
+
+async def reset_password(
+    session: AsyncSession, settings: Settings, raw_token: str, new_password: str
+) -> User:
+    """Set a new password from a reset link; every session of the account is revoked."""
+    user = await _consume_email_token(session, raw_token, "password_reset")
+    try:
+        validate_password(new_password, email=user.email, settings=settings)
+    except AppError:
+        await session.rollback()  # the token stays usable for a corrected password
+        raise
+    user.password_hash = hash_password(new_password)
+    if user.email_verified_at is None:
+        user.email_verified_at = _now()  # the link proved control of the address
+    await session.flush()
+    await revoke_all_sessions(session, user.id)
+    logger.info("Password reset", extra={"user_id": str(user.id)})
+    return user

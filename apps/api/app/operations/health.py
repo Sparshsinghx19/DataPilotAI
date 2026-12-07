@@ -69,6 +69,8 @@ async def status(
                 entry["details"] = {
                     "sandbox_ready": bool((beat.details or {}).get("sandbox_ready"))
                 }
+        if kind == "scheduler" and not settings.scheduling_enabled:
+            entry["status"] = "disabled"
         components[kind] = entry
     runner_ready = components["worker"]["details"].get("sandbox_ready")
     runner = {

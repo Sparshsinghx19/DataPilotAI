@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.context import WorkspaceContext
 from app.core.errors import AppError
-from app.knowledge.generation import generate_grounded_answer
+from app.knowledge.generation import generate_grounded_answer, retrieval_only_answer
 from app.knowledge.runtime import KnowledgeRuntime
 from app.knowledge.types import (
     IN_PROGRESS_STATUSES,
@@ -52,6 +52,7 @@ from app.schemas.knowledge import (
     TokenUsage,
     VectorStoreStatus,
 )
+from app.services import ai_consent
 from app.services.usage import MeteredLLM, UsageMeter
 
 logger = logging.getLogger(__name__)
@@ -317,6 +318,13 @@ async def answer_question(
     await session.commit()
 
     llm = runtime.llm
+    # External provider without this workspace's consent: no model call; the answer is the
+    # retrieved passages, labelled retrieval-only (never a silent fallback either way).
+    retrieval_only = llm is not None and not await ai_consent.external_ai_allowed(
+        session, settings, ctx
+    )
+    if retrieval_only:
+        llm = None
     if llm is not None and runtime.sessions is not None:
         # Quota-checked and metered per call (reserved before the provider is contacted).
         llm = MeteredLLM(
@@ -325,14 +333,18 @@ async def answer_question(
             ctx,
             operation="knowledge_query",
         )
-    answer = await generate_grounded_answer(
-        question=request.question,
-        retrieval=retrieval,
-        history=history,
-        llm=llm,
-        temperature=settings.llm_temperature,
-        max_tokens=settings.llm_max_tokens,
-        max_history_turns=settings.rag_history_messages,
+    answer = (
+        retrieval_only_answer(retrieval)
+        if retrieval_only
+        else await generate_grounded_answer(
+            question=request.question,
+            retrieval=retrieval,
+            history=history,
+            llm=llm,
+            temperature=settings.llm_temperature,
+            max_tokens=settings.llm_max_tokens,
+            max_history_turns=settings.rag_history_messages,
+        )
     )
 
     citations = [citation_from_source(s) for s in answer.cited]

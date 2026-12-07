@@ -5,6 +5,9 @@ sessions, and Alembic migrations are introduced with the first persisted entity
 (Milestone 1); Milestone 0 only needs the engine for readiness checks.
 """
 
+import ssl
+from typing import Any
+
 from sqlalchemy import URL, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -28,6 +31,31 @@ def build_database_url(settings: Settings) -> URL:
     )
 
 
+def database_connect_args(settings: Settings) -> dict[str, Any]:
+    """asyncpg arguments. With POSTGRES_SSL the server certificate and host name are verified."""
+    args: dict[str, Any] = {"timeout": settings.health_check_timeout_seconds}
+    if settings.postgres_ssl:
+        args["ssl"] = ssl.create_default_context()
+    return args
+
+
+def sync_conninfo(settings: Settings) -> dict[str, Any]:
+    """libpq keyword arguments for synchronous clients (the pgvector store).
+
+    With POSTGRES_SSL the server certificate is verified against the system trust store.
+    """
+    info: dict[str, Any] = {
+        "host": settings.postgres_host,
+        "port": settings.postgres_port,
+        "user": settings.postgres_user,
+        "password": settings.postgres_password.get_secret_value(),
+        "dbname": settings.postgres_db,
+    }
+    if settings.postgres_ssl:
+        info.update(sslmode="verify-full", sslrootcert="system")
+    return info
+
+
 def create_db_engine(settings: Settings) -> AsyncEngine:
     """Create the engine. No connection is opened until first use."""
     return create_async_engine(
@@ -35,7 +63,7 @@ def create_db_engine(settings: Settings) -> AsyncEngine:
         pool_pre_ping=True,
         pool_size=5,
         max_overflow=10,
-        connect_args={"timeout": settings.health_check_timeout_seconds},
+        connect_args=database_connect_args(settings),
     )
 
 

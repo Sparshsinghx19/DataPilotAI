@@ -43,3 +43,20 @@ class WorkspaceUsageResponse(BaseModel):
     max_dataset_upload_bytes: int
     max_document_upload_bytes: int
     rate_limits: list[RateLimitInfo]
+
+
+class ExternalAIConsentResponse(BaseModel):
+    """Whether document excerpts may be sent to the configured AI provider for this workspace."""
+
+    external_provider: bool = Field(
+        description="True when the AI model is operated by a third party (consent required)."
+    )
+    provider_label: str | None
+    llm_configured: bool
+    enabled: bool = Field(description="AI-generated answers and policy-aware planning are on.")
+    consented_at: datetime | None
+    can_change: bool
+
+
+class ExternalAIConsentRequest(BaseModel):
+    enabled: bool

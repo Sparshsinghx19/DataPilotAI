@@ -82,7 +82,7 @@ from app.schemas.pipeline import (
     SchemaColumnOut,
     VersionListResponse,
 )
-from app.services import intelligence
+from app.services import ai_consent, intelligence
 from app.services.usage import MeteredLLM, UsageMeter, provider_name
 
 logger = logging.getLogger(__name__)
@@ -457,6 +457,9 @@ async def create_plan(
     source = await _resolve_source(session, ctx, request.dataset_id, request.schema_source)
     notes = _policy_notes(request.policy_notes, settings)
     await _check_documents(session, ctx, request.document_ids)
+    await ai_consent.require_policy_consent(
+        session, settings, ctx, use_policies=request.use_policies, has_policy_notes=bool(notes)
+    )
     planner = _planner(runtime, settings, ctx)
     directives = intelligence.explicit_directives(source.snapshot, requirement)
     await session.commit()  # release the connection before analysis and inference
@@ -653,6 +656,9 @@ async def revise_plan(
         notes = _policy_notes(request.policy_notes, settings)
     else:
         notes = [PolicyNoteInput.model_validate(n) for n in base.policy_notes or []]
+    await ai_consent.require_policy_consent(
+        session, settings, ctx, use_policies=request.use_policies, has_policy_notes=bool(notes)
+    )
     extra: list[Finding] = []
     if snapshot.fingerprint != base.schema_fingerprint:
         extra.append(

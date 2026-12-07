@@ -100,20 +100,39 @@ def build_knowledge_runtime(
     object_storage: ObjectStorage | None = None,
 ) -> KnowledgeRuntime:
     if embeddings is None:
-        from app.knowledge.embeddings import SentenceTransformerEmbeddings
+        if settings.embedding_backend == "onnx":
+            from app.knowledge.embeddings import OnnxEmbeddings
 
-        embeddings = SentenceTransformerEmbeddings(
-            settings.embedding_model_name,
-            device=settings.embedding_device,
-            batch_size=settings.embedding_batch_size,
-            cache_folder=settings.storage_dir / "models",
-        )
+            embeddings = OnnxEmbeddings(
+                settings.embedding_model_name,
+                batch_size=settings.embedding_batch_size,
+                cache_folder=settings.storage_dir / "models",
+                threads=settings.embedding_threads,
+            )
+        else:
+            from app.knowledge.embeddings import SentenceTransformerEmbeddings
+
+            embeddings = SentenceTransformerEmbeddings(
+                settings.embedding_model_name,
+                device=settings.embedding_device,
+                batch_size=settings.embedding_batch_size,
+                cache_folder=settings.storage_dir / "models",
+            )
     if vector_store is None:
-        from app.knowledge.vector_store import ChromaVectorStore
+        if settings.vector_backend == "pgvector":
+            from app.db.postgres import sync_conninfo
+            from app.knowledge.pgvector_store import PgVectorStore
 
-        vector_store = ChromaVectorStore(
-            settings.chroma_persist_dir, settings.chroma_collection_name
-        )
+            vector_store = PgVectorStore(
+                lambda: sync_conninfo(settings),
+                connect_timeout=max(5.0, settings.health_check_timeout_seconds),
+            )
+        else:
+            from app.knowledge.vector_store import ChromaVectorStore
+
+            vector_store = ChromaVectorStore(
+                settings.chroma_persist_dir, settings.chroma_collection_name
+            )
     if llm is None and use_configured_llm:
         from app.knowledge.llm import create_llm_provider
 

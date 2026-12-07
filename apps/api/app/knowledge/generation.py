@@ -166,3 +166,39 @@ async def generate_grounded_answer(
         },
     )
     return answer
+
+
+RETRIEVAL_ONLY_MESSAGE = (
+    "AI-generated answers are off for this workspace, so no AI model was used. These are the "
+    "passages from your documents that best match the question."
+)
+
+
+def retrieval_only_answer(retrieval: RetrievalResult) -> GroundedAnswer:
+    """The matching passages as the answer, without any model call (external AI not consented).
+
+    Every source is returned as a citation so the reader can open the evidence directly."""
+    sources = list(retrieval.sources)
+    if not sources:
+        return GroundedAnswer(
+            status="insufficient_context",
+            answer=INSUFFICIENT_CONTEXT_MESSAGE,
+            sources=[],
+            cited=[],
+            unknown_citations=[],
+            retrieval=retrieval.diagnostics,
+            llm=None,
+            generation_ms=0.0,
+            created_at=datetime.now(UTC),
+        )
+    return GroundedAnswer(
+        status="retrieval_only",
+        answer=RETRIEVAL_ONLY_MESSAGE,
+        sources=sources,
+        cited=sources,
+        unknown_citations=[],
+        retrieval=retrieval.diagnostics,
+        llm=None,
+        generation_ms=0.0,
+        created_at=datetime.now(UTC),
+    )

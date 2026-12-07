@@ -53,7 +53,8 @@ def test_register_creates_user_personal_workspace_and_session(h: Harness) -> Non
         json={"email": "  New.User@Example.COM ", "password": NEW_PASSWORD, "display_name": "Ann"},
     )
     assert response.status_code == 201
-    body = response.json()
+    assert response.json()["verification_required"] is False
+    body = response.json()["session"]
     assert body["user"]["email"] == "new.user@example.com"
     assert body["user"]["display_name"] == "Ann"
     assert len(body["workspaces"]) == 1

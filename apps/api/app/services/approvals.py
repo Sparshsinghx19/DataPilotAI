@@ -479,7 +479,8 @@ async def approve(
         )
     sandbox = create_sandbox(settings)
     reason = (
-        "Execution is disabled (EXECUTION_SANDBOX=disabled)."
+        "Managed execution is not available on this deployment (no isolated container "
+        "runner). Download the package to run it on your own infrastructure."
         if sandbox is None
         else await asyncio.to_thread(sandbox.check)
     )

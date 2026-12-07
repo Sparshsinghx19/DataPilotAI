@@ -323,6 +323,23 @@ async def admit_ai_request(
             f"This workspace has used its {settings.quota_ai_requests_per_day} AI requests "
             "for today. The limit resets at 00:00 UTC.",
         )
+    if settings.global_ai_requests_per_day:
+        # Deployment-wide budget (protects a shared provider allowance). Counted from the same
+        # durable usage rows; concurrent admissions in different workspaces may overshoot by
+        # at most the number of in-flight calls, which the provider's own limits absorb.
+        deployment_today = await _scalar_int(
+            session,
+            select(func.count())
+            .select_from(LLMUsageEvent)
+            .where(LLMUsageEvent.created_at >= day_start(now)),
+        )
+        if deployment_today >= settings.global_ai_requests_per_day:
+            raise AppError(
+                "DataPilot has reached its AI capacity for today. AI features resume at "
+                "00:00 UTC; retrieval and other features keep working.",
+                code="ai_capacity_reached",
+                status_code=503,
+            )
     month = await session.execute(
         select(
             func.coalesce(

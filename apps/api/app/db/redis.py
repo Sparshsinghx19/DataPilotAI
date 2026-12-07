@@ -13,6 +13,8 @@ def create_redis_client(settings: Settings) -> Redis:
         port=settings.redis_port,
         db=settings.redis_db,
         password=password,
+        ssl=settings.redis_ssl,
+        ssl_cert_reqs="required",
         socket_connect_timeout=settings.health_check_timeout_seconds,
         socket_timeout=settings.health_check_timeout_seconds,
     )

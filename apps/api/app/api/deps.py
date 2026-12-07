@@ -1,5 +1,6 @@
 """Shared FastAPI dependencies. Override these in tests via ``app.dependency_overrides``."""
 
+import hmac
 import ipaddress
 import logging
 from collections.abc import AsyncIterator
@@ -98,6 +99,19 @@ def client_ip(request: Request) -> str:
     """
     peer = request.client.host if request.client else "unknown"
     settings: Settings = request.app.state.settings
+    if settings.proxy_shared_secret is not None:
+        # The web app's same-origin proxy (Vercel) authenticates itself with a shared secret
+        # and forwards the address it saw. Without the exact secret the header is ignored.
+        presented = request.headers.get("x-datapilot-proxy-auth", "")
+        forwarded_ip = request.headers.get("x-datapilot-client-ip", "").strip()
+        if (
+            presented
+            and hmac.compare_digest(
+                presented.encode(), settings.proxy_shared_secret.get_secret_value().encode()
+            )
+            and _ip(forwarded_ip) is not None
+        ):
+            return forwarded_ip
     if not settings.trusted_proxies:
         return peer
     networks = [ipaddress.ip_network(n, strict=False) for n in settings.trusted_proxies]

@@ -18,7 +18,7 @@ if str(API_ROOT) not in sys.path:
     sys.path.insert(0, str(API_ROOT))
 
 from app.core.config import Settings, get_settings  # noqa: E402
-from app.db.postgres import build_database_url  # noqa: E402
+from app.db.postgres import build_database_url, database_connect_args  # noqa: E402
 from app.models import Base  # noqa: E402
 
 config = context.config
@@ -75,10 +75,15 @@ async def run_async_migrations() -> None:
     configuration = config.get_section(config.config_ini_section, {})
     configuration["sqlalchemy.url"] = get_url()
 
+    try:
+        connect_args = database_connect_args(get_settings())
+    except Exception:  # fallback settings (no .env): local plaintext connection
+        connect_args = {}
     connectable = async_engine_from_config(
         configuration,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=connect_args,
     )
 
     async with connectable.connect() as connection:

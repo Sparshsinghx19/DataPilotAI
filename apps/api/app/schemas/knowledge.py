@@ -142,7 +142,7 @@ class KnowledgeQueryRequest(BaseModel):
 
 
 class KnowledgeAnswerResponse(BaseModel):
-    status: Literal["answered", "insufficient_context"]
+    status: Literal["answered", "insufficient_context", "retrieval_only"]
     answer: str
     citations: list[CitationResponse] = Field(description="Sources cited in the answer.")
     sources: list[CitationResponse] = Field(description="All sources provided to the model.")
@@ -186,7 +186,7 @@ class MessageResponse(BaseModel):
     conversation_id: UUID
     role: Literal["user", "assistant"]
     content: str
-    status: Literal["answered", "insufficient_context"] | None
+    status: Literal["answered", "insufficient_context", "retrieval_only"] | None
     citations: list[CitationResponse]
     created_at: datetime
 
