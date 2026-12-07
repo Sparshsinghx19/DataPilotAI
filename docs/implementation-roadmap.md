@@ -713,6 +713,48 @@ performance review. Images and Compose must stay cloud-neutral so M9 can reuse t
 It also closes the P1 launch items in `docs/saas-architecture.md` and adds production security
 hardening (configuration validation, monitoring of the deployed stack, secrets handling).
 
+### M8 status (in progress, branch `feat/production-deployment`)
+
+Runbook: [deployment.md](deployment.md). Hosted on free plans only (no payment method on any
+account).
+
+Implemented and tested locally:
+
+- Same-origin proxy (`apps/web/src/proxy.ts`) instead of a shared parent domain. It resolves the
+  cross-site cookie problem above without buying a domain (D84).
+- PostgreSQL vector store `PgVectorStore` (migration 0015) and ONNX embeddings (`fastembed`).
+  The ONNX vectors are identical to the PyTorch model's (cosine 1.000000), and the model id is
+  unchanged.
+- Verified TLS to PostgreSQL and Redis.
+- `local-ml` dependency group, so hosted builds carry no PyTorch or Chroma.
+- Public sign-up safeguards:
+  - Email verification and password reset (Brevo).
+  - Cloudflare Turnstile.
+  - Per-IP and per-address limits.
+  - Daily deployment-wide caps on sign-ups, emails and AI requests.
+  - Production guards: registration stays closed unless every safeguard is configured.
+- External AI consent (D85): workspaces are retrieval-only with an external provider until an
+  owner or admin opts in. The server enforces it for answers and for policy content in planning.
+- Accurate unavailability: managed execution (`EXECUTION_SANDBOX=disabled`) and scheduling
+  (`SCHEDULING_ENABLED=false`, D86).
+
+Local regression (2026-12-08):
+
+- Backend: 1149 passed, 57 skipped. One Docker cancellation timing flake under memory pressure;
+  it passes 3/3 alone, and the sandbox code is unchanged.
+- pgvector integration: passed.
+- Web: typecheck, lint, 112 tests and build passed.
+
+Open before M8 can be called complete:
+
+- Provision Render, Neon, Upstash, B2, Groq, Brevo, Turnstile and UptimeRobot (needs account
+  credentials).
+- Live measurements (memory, cold start, latency) on the Render instance.
+- The live end-to-end workflow verification.
+- Enabling public registration once every safeguard is verified live.
+- CI, Dockerfiles and the AWS plan from the original scope are not part of the free-tier
+  deployment.
+
 ## M9 — Private enterprise deployment (self-hosted)
 
 Scope: installable private deployment (Helm chart and/or Compose bundle, air-gapped images,

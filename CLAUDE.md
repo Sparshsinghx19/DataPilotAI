@@ -106,7 +106,14 @@ frontend only, and backend contracts, security boundaries and behaviour are unch
   API calls fail with `api_unavailable` (`lib/config.ts`, `lib/api/client.ts::apiUrl`). Always
   build API URLs with `apiUrl`.
 
-Next: M8 Production Deployment and Security Hardening, then M9 Private Enterprise Deployment. Start each only when asked; P1 items in
+**M8 in progress** (`docs/deployment.md`, branch feat/production-deployment): free hosted stack
+(Vercel + same-origin proxy `apps/web/src/proxy.ts`, Render API, Neon pgvector `PgVectorStore`,
+ONNX embeddings, Upstash TLS, B2, Groq, Brevo, Turnstile). External LLMs are consent-gated per
+workspace (`services/ai_consent.py`; retrieval-only by default, never silently external).
+Public registration only with every safeguard configured (startup guard). Hosted builds use
+`uv sync --no-group local-ml`. Execution and scheduling are disabled on free hosting, never
+emulated in the API process.
+Next: finish M8, then M9 Private Enterprise Deployment. Start each only when asked; P1 items in
 `docs/saas-architecture.md` remain before launch. Check `docs/implementation-roadmap.md` before assuming
 anything exists.
 

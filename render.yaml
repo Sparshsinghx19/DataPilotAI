@@ -1,0 +1,148 @@
+# Render Blueprint for the DataPilot API (hosted SaaS edition, M8). See docs/deployment.md.
+#
+# Free web service: 512 MB RAM, shared CPU, sleeps after 15 minutes without traffic, ephemeral
+# disk (all state lives in PostgreSQL, Redis and object storage). No worker or scheduler process
+# runs on the free plan, so managed execution and scheduling are disabled server-side.
+# Secrets are `sync: false`: set them in the Render dashboard or API, never in this file.
+services:
+  - type: web
+    name: datapilot-api
+    runtime: python
+    plan: free
+    region: singapore
+    rootDir: apps/api
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /api/v1/health/live
+    buildCommand: >-
+      pip install uv==0.9.18 &&
+      uv sync --frozen --no-dev --no-group local-ml &&
+      uv run --no-sync python -m app.knowledge.prefetch
+    # Migrations run before the server starts (the free plan has no pre-deploy step); Alembic
+    # is idempotent and the service has a single instance.
+    startCommand: >-
+      uv run --no-sync alembic upgrade head &&
+      exec uv run --no-sync uvicorn app.main:create_app --factory
+      --host 0.0.0.0 --port $PORT --workers 1 --timeout-keep-alive 30 --no-server-header
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: APP_ENV
+        value: production
+      - key: LOG_FORMAT
+        value: json
+      - key: LOG_LEVEL
+        value: INFO
+      # Browser origin of the web app (Vercel). The web app proxies /api/v1 to this service.
+      - key: CORS_ORIGINS
+        sync: false
+      - key: PUBLIC_APP_URL
+        sync: false
+      - key: PROXY_SHARED_SECRET
+        sync: false
+      # PostgreSQL (Neon, TLS verified)
+      - key: POSTGRES_HOST
+        sync: false
+      - key: POSTGRES_PORT
+        value: "5432"
+      - key: POSTGRES_USER
+        sync: false
+      - key: POSTGRES_PASSWORD
+        sync: false
+      - key: POSTGRES_DB
+        sync: false
+      - key: POSTGRES_SSL
+        value: "true"
+      # Redis (Upstash, TLS verified)
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PORT
+        value: "6379"
+      - key: REDIS_PASSWORD
+        sync: false
+      - key: REDIS_SSL
+        value: "true"
+      # Knowledge: pgvector + ONNX embeddings (same vectors as the PyTorch model)
+      - key: VECTOR_BACKEND
+        value: pgvector
+      - key: EMBEDDING_BACKEND
+        value: onnx
+      - key: EMBEDDING_BATCH_SIZE
+        value: "4"
+      - key: EMBEDDING_THREADS
+        value: "1"
+      # Object storage (Backblaze B2, private bucket, S3 API)
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_SERVER_SIDE_ENCRYPTION
+        value: AES256
+      # LLM (Groq, OpenAI-compatible; external provider: consent-gated per workspace)
+      - key: LLM_PROVIDER
+        value: openai_compatible
+      - key: LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: LLM_EXTERNAL
+        value: "true"
+      - key: LLM_PROVIDER_LABEL
+        value: Groq
+      - key: GLOBAL_AI_REQUESTS_PER_DAY
+        value: "800"
+      # Sign-up safeguards
+      - key: REGISTRATION_ENABLED
+        value: "false"
+      - key: REQUIRE_EMAIL_VERIFICATION
+        value: "true"
+      - key: EMAIL_BACKEND
+        value: brevo
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
+      - key: TURNSTILE_SITE_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      - key: GLOBAL_REGISTRATIONS_PER_DAY
+        value: "50"
+      - key: GLOBAL_EMAILS_PER_DAY
+        value: "250"
+      # No worker/scheduler on the free plan: refuse instead of queueing work that never runs.
+      - key: EXECUTION_SANDBOX
+        value: disabled
+      - key: SCHEDULING_ENABLED
+        value: "false"
+      # Smaller limits sized for a 512 MB instance
+      - key: DATASET_MAX_BYTES
+        value: "4194304"
+      - key: DOCUMENT_MAX_BYTES
+        value: "4194304"
+      - key: QUOTA_MAX_STORAGE_BYTES
+        value: "52428800"
+      - key: QUOTA_MAX_DATASETS
+        value: "20"
+      - key: QUOTA_MAX_DOCUMENTS
+        value: "20"
+      - key: QUOTA_MAX_CHUNKS
+        value: "4000"
+      - key: QUOTA_AI_REQUESTS_PER_DAY
+        value: "40"
+      - key: INTELLIGENCE_MAX_CONCURRENT
+        value: "1"
+      - key: VALIDATION_MAX_CONCURRENT
+        value: "1"
+      - key: QUOTA_MAX_CONCURRENT_INGESTION
+        value: "1"
