@@ -80,7 +80,8 @@ export interface KnowledgeQueryRequest {
   top_k?: number | null;
 }
 
-export type AnswerStatus = "answered" | "insufficient_context";
+/** `retrieval_only`: external AI is off for the workspace; the answer lists matching passages. */
+export type AnswerStatus = "answered" | "insufficient_context" | "retrieval_only";
 
 export interface KnowledgeAnswerResponse {
   status: AnswerStatus;

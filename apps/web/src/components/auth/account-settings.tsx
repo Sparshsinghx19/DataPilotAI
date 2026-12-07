@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { CheckCircle2, Loader2 } from "lucide-react";
 
+import { AIProcessingSection } from "@/components/account/ai-processing";
 import { WorkspaceUsageSection } from "@/components/account/workspace-usage";
 import { PASSWORD_MIN_LENGTH } from "@/components/auth/auth-form";
 import { useAuth } from "@/components/auth/auth-provider";
@@ -101,6 +102,7 @@ export function AccountSettings() {
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       <WorkspaceUsageSection />
+      <AIProcessingSection />
       <Card>
         <CardHeader>
           <CardTitle>Profile</CardTitle>

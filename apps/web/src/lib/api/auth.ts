@@ -38,15 +38,77 @@ export function login(email: string, password: string): Promise<SessionResponse>
   });
 }
 
+/** Public sign-up and recovery capabilities of the deployment (GET /auth/options). */
+export interface AuthOptions {
+  registration_enabled: boolean;
+  email_verification_required: boolean;
+  password_reset_available: boolean;
+  turnstile_site_key: string | null;
+}
+
+/** `verification_required`: no session yet; a confirmation link was emailed. */
+export interface RegisterResponse {
+  verification_required: boolean;
+  session: SessionResponse | null;
+  message: string | null;
+}
+
+export interface AcceptedResponse {
+  status: "accepted";
+  message: string;
+}
+
+export function getAuthOptions(signal?: AbortSignal): Promise<AuthOptions> {
+  return apiRequest<AuthOptions>("/api/v1/auth/options", { signal, cache: "no-store" });
+}
+
 export function register(
   email: string,
   password: string,
   displayName?: string,
-): Promise<SessionResponse> {
-  return apiRequest<SessionResponse>("/api/v1/auth/register", {
+  captchaToken?: string | null,
+): Promise<RegisterResponse> {
+  return apiRequest<RegisterResponse>("/api/v1/auth/register", {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ email, password, display_name: displayName || null }),
+    body: JSON.stringify({
+      email,
+      password,
+      display_name: displayName || null,
+      captcha_token: captchaToken ?? null,
+    }),
+  });
+}
+
+export function verifyEmail(token: string): Promise<void> {
+  return apiRequest<void>("/api/v1/auth/verify-email", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ token }),
+  });
+}
+
+export function resendVerification(email: string, captchaToken?: string | null): Promise<AcceptedResponse> {
+  return apiRequest<AcceptedResponse>("/api/v1/auth/verify-email/resend", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ email, captcha_token: captchaToken ?? null }),
+  });
+}
+
+export function requestPasswordReset(email: string, captchaToken?: string | null): Promise<AcceptedResponse> {
+  return apiRequest<AcceptedResponse>("/api/v1/auth/password-reset", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ email, captcha_token: captchaToken ?? null }),
+  });
+}
+
+export function confirmPasswordReset(token: string, newPassword: string): Promise<void> {
+  return apiRequest<void>("/api/v1/auth/password-reset/confirm", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ token, new_password: newPassword }),
   });
 }
 

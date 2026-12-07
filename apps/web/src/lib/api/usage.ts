@@ -46,3 +46,27 @@ export const LIMIT_ERROR_CODES = new Set([
   "rate_limited",
   "too_many_concurrent_operations",
 ]);
+
+/** Mirrors ExternalAIConsentResponse (app/schemas/usage.py). */
+export interface ExternalAIConsent {
+  /** The AI model is operated by a third party: document excerpts need this workspace's consent. */
+  external_provider: boolean;
+  provider_label: string | null;
+  llm_configured: boolean;
+  /** AI-generated answers and policy-aware planning are on. */
+  enabled: boolean;
+  consented_at: string | null;
+  can_change: boolean;
+}
+
+export function getAIConsent(signal?: AbortSignal): Promise<ExternalAIConsent> {
+  return apiRequest<ExternalAIConsent>("/api/v1/workspace/ai-consent", { signal, cache: "no-store" });
+}
+
+export function setAIConsent(enabled: boolean): Promise<ExternalAIConsent> {
+  return apiRequest<ExternalAIConsent>("/api/v1/workspace/ai-consent", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+}

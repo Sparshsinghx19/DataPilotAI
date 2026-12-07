@@ -108,7 +108,7 @@ export function SystemStatus({ className }: { className?: string }) {
             {state.error.message}
             {state.error.code === "api_unavailable" ? null : (
               <>
-                {" "}Expected at <code className="font-mono">{publicConfig.apiBaseUrl}</code>.
+                {" "}Expected at <code className="font-mono">{publicConfig.apiBaseUrl || "this site (/api/v1)"}</code>.
               </>
             )}
           </p>

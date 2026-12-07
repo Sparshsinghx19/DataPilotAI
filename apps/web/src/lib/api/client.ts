@@ -46,7 +46,11 @@ const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/i;
  * Why the configured API cannot serve this page, or null when it can. A hosted page must never
  * call a loopback API: that would reach the visitor's own machine, not DataPilot.
  */
-export function apiUnavailableReason(base = publicConfig.apiBaseUrl): string | null {
+export function apiUnavailableReason(
+  base: string = publicConfig.apiBaseUrl,
+  sameOrigin: boolean = publicConfig.apiSameOrigin,
+): string | null {
+  if (sameOrigin) return null; // the web app's own /api/v1 proxy (src/proxy.ts)
   if (!base) return "The DataPilot API is not configured for this deployment.";
   if (typeof window === "undefined") return null;
   try {

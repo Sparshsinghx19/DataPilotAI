@@ -9,10 +9,16 @@ import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
 
 /** Routes reachable without a session. Everything else requires one. */
-export const PUBLIC_ROUTES = ["/login", "/register"];
+export const PUBLIC_ROUTES = ["/login", "/register", "/forgot-password", "/reset-password", "/verify-email"];
+/** Account-recovery links work whether or not someone is signed in (no redirect, no shell). */
+const RECOVERY_ROUTES = ["/forgot-password", "/reset-password", "/verify-email"];
+
+function matches(routes: string[], pathname: string): boolean {
+  return routes.some((route) => pathname === route || pathname.startsWith(`${route}/`));
+}
 
 export function isPublicRoute(pathname: string): boolean {
-  return PUBLIC_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`));
+  return matches(PUBLIC_ROUTES, pathname);
 }
 
 /** Only same-origin relative paths are accepted as a post-login destination. */
@@ -30,16 +36,17 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const isPublic = isPublicRoute(pathname);
+  const isRecovery = matches(RECOVERY_ROUTES, pathname);
 
   useEffect(() => {
     if (status === "anonymous" && !isPublic) {
       const next = `${pathname}${window.location.search}`;
       router.replace(next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`);
     }
-    if (status === "authenticated" && isPublic) {
+    if (status === "authenticated" && isPublic && !isRecovery) {
       router.replace(safeNext(new URLSearchParams(window.location.search).get("next")));
     }
-  }, [status, isPublic, pathname, router]);
+  }, [status, isPublic, isRecovery, pathname, router]);
 
   // The page segment is always part of the rendered tree: the server (and Cache Components'
   // prerender/instant-navigation validation) has no session, so dropping `children` there
@@ -47,7 +54,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   // `inert`, and its data requests wait for the session check (lib/api/session.ts). Only the
   // route's static markup is in that tree; per-user data is fetched with the session cookie
   // after authentication, so nothing private is prerendered or cached.
-  if (isPublic && status !== "authenticated") {
+  if (isRecovery || (isPublic && status !== "authenticated")) {
     return <>{children}</>;
   }
   if (isPublic || status !== "authenticated") {

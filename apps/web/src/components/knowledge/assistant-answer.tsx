@@ -1,6 +1,7 @@
 "use client";
 
-import { Info } from "lucide-react";
+import Link from "next/link";
+import { Info, Search } from "lucide-react";
 
 import { citationColorClass } from "@/components/knowledge/citation-colors";
 import type { AnswerStatus, Citation } from "@/lib/api/knowledge-types";
@@ -42,6 +43,15 @@ export function AssistantAnswer({ content, status, citations, onOpenCitation }: 
         <p className="flex items-center gap-1.5 text-xs font-medium text-primary dark:text-primary">
           <Info className="size-3.5" aria-hidden />
           Not enough information in the indexed documents
+        </p>
+      ) : null}
+      {status === "retrieval_only" ? (
+        <p className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs font-medium">
+          <Search className="size-3.5" aria-hidden />
+          Matching passages, no AI model used.
+          <Link href="/account" className="text-foreground underline-offset-4 hover:underline">
+            AI answers can be turned on in Account
+          </Link>
         </p>
       ) : null}
 

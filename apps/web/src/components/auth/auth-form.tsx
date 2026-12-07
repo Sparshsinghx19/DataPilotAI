@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { AlertCircle, Box, ListChecks, Loader2, ShieldCheck, Stamp } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { AlertCircle, Box, ListChecks, Loader2, MailCheck, ShieldCheck, Stamp } from "lucide-react";
 
 import { useAuth } from "@/components/auth/auth-provider";
 import { BrandMark } from "@/components/layout/brand";
@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { login, register } from "@/lib/api/auth";
+import { Turnstile } from "@/components/auth/turnstile";
+import { type AuthOptions, getAuthOptions, login, register, resendVerification } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/client";
 
 export const PASSWORD_MIN_LENGTH = 12;
@@ -25,9 +26,77 @@ function messageFor(err: unknown): string {
       return "The DataPilot API could not be reached. Check your connection and try again.";
     case "validation_error":
       return "Check the highlighted fields and try again.";
+    case "captcha_failed":
+      return "The human check did not pass. Complete it and try again.";
     default:
       return err.message;
   }
+}
+
+/** Deployment sign-up/recovery options; null while loading or when the API is unreachable. */
+export function useAuthOptions(): AuthOptions | null {
+  const [options, setOptions] = useState<AuthOptions | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    getAuthOptions(controller.signal)
+      .then(setOptions)
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+  return options;
+}
+
+/** "Check your inbox" panel, with a resend action (bot-checked when Turnstile is on). */
+export function CheckInbox({ email, options }: { email: string; options: AuthOptions | null }) {
+  const [captcha, setCaptcha] = useState<string | null>(null);
+  const [resetKey, setResetKey] = useState(0);
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  const [message, setMessage] = useState<string | null>(null);
+  const siteKey = options?.turnstile_site_key ?? null;
+  const onToken = useCallback((t: string | null) => setCaptcha(t), []);
+
+  async function resend() {
+    setState("sending");
+    try {
+      const result = await resendVerification(email, captcha);
+      setMessage(result.message);
+      setState("sent");
+    } catch (err) {
+      setMessage(messageFor(err));
+      setState("error");
+    } finally {
+      setResetKey((k) => k + 1);
+    }
+  }
+
+  return (
+    <div className="space-y-4" role="status">
+      <div className="flex items-start gap-3">
+        <span className="bg-primary/10 text-primary flex size-9 shrink-0 items-center justify-center rounded-lg">
+          <MailCheck className="size-4" aria-hidden />
+        </span>
+        <div className="space-y-1 text-sm">
+          <p className="font-medium">Check your inbox</p>
+          <p className="text-muted-foreground">
+            If <span className="text-foreground font-medium">{email}</span> can be used, we sent a confirmation
+            link to it. Open the link to activate your account, then sign in.
+          </p>
+        </div>
+      </div>
+      {siteKey ? <Turnstile siteKey={siteKey} onToken={onToken} resetKey={resetKey} /> : null}
+      {message ? <p className="text-muted-foreground text-xs">{message}</p> : null}
+      <Button
+        type="button"
+        variant="outline"
+        className="w-full"
+        onClick={resend}
+        disabled={state === "sending" || (siteKey !== null && !captcha)}
+      >
+        {state === "sending" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+        Resend confirmation link
+      </Button>
+    </div>
+  );
 }
 
 export function AuthForm({ mode }: { mode: "login" | "register" }) {
@@ -38,7 +107,14 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [pending, setPending] = useState<string | null>(null); // address awaiting confirmation
+  const [captcha, setCaptcha] = useState<string | null>(null);
+  const [captchaReset, setCaptchaReset] = useState(0);
+  const onCaptcha = useCallback((t: string | null) => setCaptcha(t), []);
+  const options = useAuthOptions();
   const isRegister = mode === "register";
+  const siteKey = isRegister ? (options?.turnstile_site_key ?? null) : null;
+  const registrationClosed = isRegister && options !== null && !options.registration_enabled;
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -53,16 +129,32 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
         return;
       }
     }
+    if (siteKey && !captcha) {
+      setError("Complete the human check first.");
+      return;
+    }
     setSubmitting(true);
     try {
-      const session = isRegister
-        ? await register(email, password, displayName.trim() || undefined)
-        : await login(email, password);
-      // AuthGate redirects to ?next= (or the dashboard) once the session is applied.
-      applySession(session);
+      if (isRegister) {
+        const result = await register(email, password, displayName.trim() || undefined, captcha);
+        if (result.verification_required || !result.session) {
+          setPending(email.trim());
+          setSubmitting(false);
+          return;
+        }
+        // AuthGate redirects to ?next= (or the dashboard) once the session is applied.
+        applySession(result.session);
+      } else {
+        applySession(await login(email, password));
+      }
     } catch (err) {
-      setError(messageFor(err));
+      if (err instanceof ApiError && err.code === "email_not_verified") {
+        setPending(email.trim());
+      } else {
+        setError(messageFor(err));
+      }
       setSubmitting(false);
+      setCaptchaReset((k) => k + 1);
     }
   }
 
@@ -107,6 +199,13 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {registrationClosed ? (
+            <p role="status" className="text-muted-foreground text-sm">
+              Sign-up is not open on this deployment yet. If you already have an account, sign in.
+            </p>
+          ) : pending ? (
+            <CheckInbox email={pending} options={options} />
+          ) : (
           <form className="space-y-4" onSubmit={handleSubmit} noValidate={false}>
             {isRegister ? (
               <div className="space-y-1.5">
@@ -176,11 +275,21 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
               </div>
             ) : null}
 
+            {siteKey ? <Turnstile siteKey={siteKey} onToken={onCaptcha} resetKey={captchaReset} /> : null}
+
             <Button type="submit" className="w-full" disabled={submitting}>
               {submitting ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
               {isRegister ? "Create account" : "Sign in"}
             </Button>
+            {!isRegister && options?.password_reset_available ? (
+              <p className="text-center text-sm">
+                <Link href="/forgot-password" className="text-muted-foreground underline-offset-4 hover:underline">
+                  Forgot your password?
+                </Link>
+              </p>
+            ) : null}
           </form>
+          )}
           <p className="text-muted-foreground mt-6 text-center text-sm">
             {isRegister ? "Already have an account? " : "New to DataPilot? "}
             <Link
