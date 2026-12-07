@@ -96,7 +96,7 @@ Or run everything: `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`
 | `POSTGRES_PASSWORD` | API, Compose | — (required) | |
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_DB` | API, Compose | `127.0.0.1` / `6379` / `0` | |
 | `REDIS_PASSWORD` | API, Compose | — (required by Compose) | |
-| `NEXT_PUBLIC_API_BASE_URL` | Web | `http://localhost:8000` | Public; inlined at build time |
+| `NEXT_PUBLIC_API_BASE_URL` | Web | `http://localhost:8000` in development only; none in production builds | Public; inlined at build time. Required for a working hosted build (HTTPS API origin) |
 
 ## Documentation
 

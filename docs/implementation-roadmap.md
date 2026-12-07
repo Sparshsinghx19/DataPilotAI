@@ -14,7 +14,7 @@ change that moves a milestone.
 | M5 Pipeline validation | **Done** — deterministic validation, policy compliance, synthetic tests, readiness gate; refinement (validator 1.1.0): value/record preservation, authorization of model steps, recommendations for mixed requirements (`docs/validation.md` §8) | M3, M4 |
 | M6 Pipeline execution | **Done** (v0.6.0): approvals, runtime binding, RQ worker, Docker sandbox, Execution Workspace; validator 1.3.0, compiler 1.2.1; manual browser walkthrough passed for spec 1.1 and spec 1.0 pipelines | M5 |
 | M7 Monitoring and observability | **Done** (v0.7.0): scheduling, monitoring, alerts, lineage, quality, analytics; refinement with intelligence 1.1.0, validator 1.4.0, compiler 1.2.1 | M6 |
-| M7.5 Premium frontend and professional user experience | Not started (next) | M7 |
+| M7.5 Premium frontend and professional user experience | **Released as v0.7.5** (2026-12-07; the approved second design pass with the Pipeline Studio layout refinement, see §M7.5): design tokens and motion, collapsible grouped shell with command palette and theme switcher, real-data dashboard, Pipeline Studio (stages, workflow canvas, inspector, guided plan form, rejected-record inspector), dataset explorer, intelligence evidence cards, lineage focus, alert grouping, auth layout | M7 |
 | M8 Production deployment and security hardening | Not started | M1–M7.5 |
 | M9 Private enterprise deployment | Not started | M8 |
 
@@ -644,7 +644,43 @@ memory and CPU.
 
 ## M7.5 — Premium frontend and professional user experience
 
-Planned next milestone (not started; begin only when asked). Planned scope:
+Status: approved and released as v0.7.5 on 2026-12-07. Frontend only; no backend file changed.
+
+Design history (2026-12-06):
+
+1. Pass 1 (tokens and form polish) was judged insufficient.
+2. Pass 2 is the substantial redesign and the chosen design. It includes:
+   - a grouped, collapsible, sticky navigation shell with a command palette (Ctrl K) and light and dark themes;
+   - a real-data dashboard;
+   - Pipeline Studio with stage navigation, a sticky saved-pipelines panel, an interactive workflow canvas, contextual inspectors, a guided plan form and a rejected-record inspector;
+   - a dataset explorer and intelligence evidence cards;
+   - lineage focus, alert grouping and the auth layout.
+3. Pass 3 (a graphite/violet three-panel workbench) was rejected by the user.
+   - It was reverted to pass 2 without destructive git commands.
+   - Pass 3 is preserved outside the repository in `D:/DataPilotAI-backups/m75-pass3-*`.
+   - None of its functional fixes applied to the pass-2 code: the keyboard-shortcut handler and canvas arrow-key navigation exist only in pass 3.
+
+Pipeline Studio layout refinement (2026-12-07, approved):
+
+- The plan summary moved below the saved-pipelines list in the sticky left column, which scrolls
+  internally. Below 1024px, or with the list hidden, the summary appears under the workflow.
+- The workflow canvas uses the full content width. Its height is about 62% of the viewport and
+  grows up to 75% when that avoids scrolling. The initial zoom is never below 75%; Fit may go
+  to 50%.
+- Long workflows wrap onto rows, with a connector between rows, so there is no horizontal
+  scrollbar.
+- There is a real full-screen toggle.
+- Node details open in a drawer over the canvas, which closes with Esc.
+
+Hosted frontend (Vercel) readiness:
+
+- A production build never falls back to `http://localhost:8000`. Without
+  `NEXT_PUBLIC_API_BASE_URL`, every API call fails fast with `api_unavailable`, and the app shows
+  "not configured for this deployment" with a retry button.
+- A hosted page also refuses a loopback API address (`lib/api/client.ts::apiUnavailableReason`).
+- The development fallback to the local API applies only in `next dev` and tests.
+
+Original planned scope:
 
 - a unified enterprise design system with professional light and dark themes;
 - intuitive application navigation and guided Pipeline Builder workflows;
@@ -662,6 +698,14 @@ security boundaries and functional behaviour: no new data paths, no weakened app
 or isolation, and no fake metrics or controls that do nothing (CLAUDE.md §5 UI principles).
 
 ## M8 — Production deployment and security hardening
+
+Known starting points from M7.5:
+
+- The hosted frontend needs a reachable HTTPS API.
+- That API must list the frontend origin in `CORS_ORIGINS`.
+- The API and frontend must be same-site, for example `app.example.com` and
+  `api.example.com`. The session cookie is `SameSite=Lax`, so a `*.vercel.app` frontend cannot
+  use an API on another site.
 
 Scope: end-to-end flows, Dockerfiles for api/worker/web, full Compose stack, GitHub Actions
 CI (lint, types, tests, build), AWS deployment plan (ECS/RDS/ElastiCache/S3), security and

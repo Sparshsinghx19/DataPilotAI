@@ -166,11 +166,13 @@ flowchart LR
 | D80 | Validator 1.4.0: invalid-value rejection is checked on the cast's own `on_error` (never the run-level failure policy); prohibited and "no additional" operations must be absent or backed by another rule; explicit output names are checked | Recognising wording is not verification; the plan's actual operations and parameters decide | M7 refinement |
 | D81 | New plans drop `select_columns` steps that keep exactly the current columns in order; stored versions are never rewritten | Removing a provable no-op is safe; anything whose equivalence cannot be shown stays | M7 refinement |
 | D82 | M7.5 (premium frontend and professional UX) is inserted before M8; M8 becomes production deployment and security hardening, M9 private enterprise deployment. M7.5 is frontend-only and keeps every backend contract and security boundary | The product needs a professional user experience before public launch; doing it before deployment hardening avoids reworking deployed UI, and keeping it frontend-only protects the verified M0-M7 behaviour. The three deployment modes (D42) are unchanged | 2026-12-06 |
+| D83 | The web build falls back to the local API only outside production. A production build without `NEXT_PUBLIC_API_BASE_URL`, or a hosted page configured with a loopback API, fails every call with `api_unavailable` before any request (`lib/api/client.ts::apiUrl`) | A hosted frontend (Vercel) must never call a visitor's localhost; a missing backend is shown honestly, not as a broken page | M7.5 |
 | D37 | Client IP for limits: `X-Forwarded-For` honoured only when the socket peer is in `TRUSTED_PROXIES`, taking the right-most untrusted hop; uvicorn `--proxy-headers` is not used | Spoofed headers from clients cannot choose a rate-limit identity | M2.5C |
 
 ## 3. Frontend ↔ backend communication
 
-- Base URL: `NEXT_PUBLIC_API_BASE_URL` (public, build-time inlined). All calls via
+- Base URL: `NEXT_PUBLIC_API_BASE_URL` (public, build-time inlined; required for production
+  builds, no localhost fallback, see D83). URLs are built with `apiUrl`. All calls via
   `src/lib/api/client.ts::apiRequest`, which applies a timeout, parses the error envelope,
   and throws a typed `ApiError` (`code`, `status`, `requestId`, `details`).
 - API versioning by path prefix: `/api/v1`. Every response carries `X-Request-ID`

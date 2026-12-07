@@ -94,9 +94,19 @@ M7 refinement: intelligence `ANALYSIS_VERSION` 1.1.0 (partially valid dates, exa
 validator 1.4.0 (`cast_on_error`, `prohibited_operation`, `output_name`; run-level policy never
 satisfies an operation-level rejection); planner drops provable no-op projections in new plans only.
 M7 final regression and checkpoint: 2026-12-06 (`docs/operations.md` §10).
-Next: **M7.5 Premium Frontend and Professional UX** (frontend only; must keep backend contracts,
-security boundaries and behaviour), then M8 Production Deployment and Security Hardening, then
-M9 Private Enterprise Deployment. Start each only when asked; P1 items in
+**M7.5 implemented** (released as v0.7.5): premium frontend and professional UX. It is
+frontend only, and backend contracts, security boundaries and behaviour are unchanged.
+
+- The app shell has grouped sticky navigation, a command palette (Ctrl K), and light and dark
+  themes (`components/layout/`).
+- Pipeline Studio has stages, a wrapped workflow canvas (`components/pipelines/workflow-canvas.tsx`),
+  a node drawer, the plan summary in the sticky left column, and a rejected-record inspector.
+- There is a dataset explorer.
+- A production web build never targets localhost implicitly. Without `NEXT_PUBLIC_API_BASE_URL`,
+  API calls fail with `api_unavailable` (`lib/config.ts`, `lib/api/client.ts::apiUrl`). Always
+  build API URLs with `apiUrl`.
+
+Next: M8 Production Deployment and Security Hardening, then M9 Private Enterprise Deployment. Start each only when asked; P1 items in
 `docs/saas-architecture.md` remain before launch. Check `docs/implementation-roadmap.md` before assuming
 anything exists.
 
@@ -115,7 +125,7 @@ anything exists.
 
 | Area | Choice |
 |------|--------|
-| Frontend | Next.js 16.4 (Turbopack, Cache Components enabled), React 19, TypeScript, Tailwind v4, shadcn/ui (radix-nova), lucide-react |
+| Frontend | Next.js 16.4 (Turbopack, Cache Components enabled), React 19, TypeScript, Tailwind v4, shadcn/ui (radix-nova), lucide-react, vitest + Testing Library; deployable to Vercel (root `apps/web`) |
 | Backend | Python 3.12, FastAPI, Starlette 1.x, Pydantic v2, pydantic-settings, SQLAlchemy 2.1 async + asyncpg, redis-py |
 | Tooling | uv (Python deps, lockfile `apps/api/uv.lock`), npm (`apps/web/package-lock.json`), ruff, mypy (strict), pytest, ESLint |
 | Infra | Docker Compose: postgres:17-alpine, redis:7.4-alpine |
@@ -213,7 +223,7 @@ do nothing. Unfinished modules use `ModulePlaceholder` and say when they arrive.
 - Intelligence: `tests/intelligence/` (pure) and `tests/knowledge/test_intelligence_api.py`; detection quality via `uv run python -m evals.data_intelligence` (synthetic datasets in `evals/intelligence_datasets.py`; never tune on `HOLDOUT`).
 - Compiler targets: claim execution-tested only for targets actually executed in tests (PySpark is compile-only).
 - Spec validation, the operation allowlist, the compiler, and the sandbox need exhaustive negative tests (invalid ops, injection attempts, oversized params).
-- Frontend: `npm run typecheck`, `npm run lint`, `npm run build` must pass. A frontend test runner is introduced when interactive features land (M1).
+- Frontend: `npm run typecheck`, `npm run lint`, `npm test` (vitest) and `npm run build` must pass.
 - Never report a check as passing without running it. Never fabricate execution results or metrics.
 
 ## 8. Implementation workflow
