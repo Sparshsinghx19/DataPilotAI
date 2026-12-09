@@ -6,6 +6,7 @@ reproducible). Each case states the expected outcome and a semantic check on the
 
     uv run python -m evals.pipeline_planning                     # settings from .env
     uv run python -m evals.pipeline_planning --think on --out r.json --only clear_
+    uv run python -m evals.pipeline_planning --pause 8    # free API tiers (requests/minute)
 
 Metrics per case: outcome match (clarification accuracy), structural validity, semantic
 correctness, model calls, corrections and whether they succeeded, tokens and latency, and (M4)
@@ -687,6 +688,9 @@ async def main() -> int:
     parser.add_argument("--only", default="")
     parser.add_argument("--suite", choices=["tuned", "holdout", "all"], default="tuned")
     parser.add_argument("--out", default="")
+    parser.add_argument(
+        "--pause", type=float, default=0.0, help="Seconds between cases (rate-limited tiers)."
+    )
     args = parser.parse_args()
     settings = get_settings()
     llm = create_llm_provider(settings)
@@ -713,6 +717,8 @@ async def main() -> int:
     for case in suite:
         if args.only and not case.name.startswith(args.only):
             continue
+        if records and args.pause > 0:
+            await asyncio.sleep(args.pause)
         try:
             record = await run_case(case, llm, cfg)
         except LLMError as exc:  # provider failure: recorded, never counted as a pass

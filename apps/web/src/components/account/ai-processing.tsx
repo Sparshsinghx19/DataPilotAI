@@ -61,6 +61,13 @@ export function AIProcessingSection() {
           )
         ) : !state.llm_configured ? (
           <p className="text-muted-foreground">No AI model is configured on this deployment. Search and citations still work.</p>
+        ) : !state.consent_available ? (
+          <p className="text-muted-foreground flex items-start gap-2">
+            <ShieldCheck className="text-success mt-0.5 size-4 shrink-0" aria-hidden />
+            Document passages and policy notes are never sent to {provider} on this deployment. The assistant shows
+            matching passages with citations, without an AI-written answer. Pipeline planning sends only your
+            requirement and the column names, types and counts; dataset records are never sent.
+          </p>
         ) : !state.external_provider ? (
           <p className="text-muted-foreground flex items-start gap-2">
             <ShieldCheck className="text-success mt-0.5 size-4 shrink-0" aria-hidden />

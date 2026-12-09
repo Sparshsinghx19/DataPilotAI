@@ -50,7 +50,7 @@ export function AssistantAnswer({ content, status, citations, onOpenCitation }: 
           <Search className="size-3.5" aria-hidden />
           Matching passages, no AI model used.
           <Link href="/account" className="text-foreground underline-offset-4 hover:underline">
-            AI answers can be turned on in Account
+            AI processing settings in Account
           </Link>
         </p>
       ) : null}

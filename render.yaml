@@ -9,7 +9,7 @@ services:
     name: datapilot-api
     runtime: python
     plan: free
-    region: singapore
+    region: ohio
     rootDir: apps/api
     branch: main
     autoDeploy: true
@@ -86,21 +86,30 @@ services:
         sync: false
       - key: S3_SERVER_SIDE_ENCRYPTION
         value: AES256
-      # LLM (Groq, OpenAI-compatible; external provider: consent-gated per workspace)
+      # LLM (Google Gemini free tier, OpenAI-compatible endpoint). The free tier may use
+      # prompts to improve Google's products, so no document content is ever sent to it:
+      # Knowledge answers stay retrieval-only and planning runs without policy documents/notes.
       - key: LLM_PROVIDER
-        value: openai_compatible
+        value: gemini
       - key: LLM_BASE_URL
-        value: https://api.groq.com/openai/v1
+        value: https://generativelanguage.googleapis.com/v1beta/openai
       - key: LLM_API_KEY
         sync: false
       - key: LLM_MODEL
-        sync: false
+        value: gemini-3.5-flash-lite
       - key: LLM_EXTERNAL
         value: "true"
+      - key: LLM_DOCUMENT_CONTENT_ALLOWED
+        value: "false"
       - key: LLM_PROVIDER_LABEL
-        value: Groq
+        value: Google Gemini
+      - key: LLM_MAX_RETRIES
+        value: "3"
+      - key: LLM_TIMEOUT_SECONDS
+        value: "120"
+      # Below the free tier's daily request allowance (each plan uses 1-3 requests).
       - key: GLOBAL_AI_REQUESTS_PER_DAY
-        value: "800"
+        value: "200"
       # Sign-up safeguards
       - key: REGISTRATION_ENABLED
         value: "false"

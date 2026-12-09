@@ -10,6 +10,10 @@ enforced here on the server for every request, and revocable at any time. Withou
 - Planning requests that ask for policy documents or include policy notes are refused with
   ``external_ai_consent_required``; there is no silent fallback.
 
+With ``LLM_DOCUMENT_CONTENT_ALLOWED=false`` (a provider whose terms let it use prompts, such as a
+free API tier) consent cannot be turned on at all and any stored consent is ignored: answers are
+always retrieval-only and planning never carries policy content.
+
 Raw dataset records are never sent to any model (CLAUDE.md §6.7), with or without consent.
 Embeddings are computed inside DataPilot (no external processing). A local/private LLM
 (``LLM_EXTERNAL=false``) needs no consent.
@@ -38,6 +42,8 @@ async def external_ai_allowed(
     session: AsyncSession, settings: Settings, ctx: WorkspaceContext
 ) -> bool:
     """True when document content may be sent to the configured LLM for this workspace."""
+    if not settings.llm_document_content_allowed:
+        return False
     if not settings.llm_external:
         return True
     consented = await session.scalar(
@@ -58,6 +64,13 @@ async def require_policy_consent(
         return
     if await external_ai_allowed(session, settings, ctx):
         return
+    if not settings.llm_document_content_allowed:
+        raise AppError(
+            "This deployment never sends policy documents or notes to its AI provider. "
+            "Plan without policy documents and notes.",
+            code="policy_content_not_allowed",
+            status_code=403,
+        )
     raise AppError(
         f"Policy documents and notes are sent to {settings.llm_provider_label} only after "
         "external AI processing is turned on for this workspace (Account > AI processing). "
@@ -72,13 +85,21 @@ async def consent_state(
 ) -> ExternalAIConsentResponse:
     workspace = await session.get(Workspace, ctx.workspace_id)
     consented_at = workspace.external_ai_consent_at if workspace else None
+    available = settings.llm_document_content_allowed
+    if not available:
+        enabled = False
+    elif settings.llm_external:
+        enabled = consented_at is not None
+    else:
+        enabled = settings.llm_configured
     return ExternalAIConsentResponse(
         external_provider=settings.llm_external,
         provider_label=settings.llm_provider_label if settings.llm_external else None,
         llm_configured=settings.llm_configured,
-        enabled=(consented_at is not None) if settings.llm_external else settings.llm_configured,
-        consented_at=consented_at,
-        can_change=ctx.role in _MANAGERS,
+        consent_available=available,
+        enabled=enabled,
+        consented_at=consented_at if available else None,
+        can_change=available and ctx.role in _MANAGERS,
     )
 
 
@@ -90,6 +111,13 @@ async def set_consent(
             "Only workspace owners and admins can change AI processing.",
             code="forbidden",
             status_code=403,
+        )
+    if enabled and not settings.llm_document_content_allowed:
+        raise AppError(
+            f"Document content is never sent to {settings.llm_provider_label} on this "
+            "deployment, so AI-generated answers cannot be turned on.",
+            code="consent_unavailable",
+            status_code=409,
         )
     if not settings.llm_external:
         raise AppError(

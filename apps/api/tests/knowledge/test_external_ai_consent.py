@@ -5,13 +5,14 @@ deployment-wide daily AI cap."""
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sqlalchemy import update
 
-from app.models.identity import WorkspaceMember
+from app.models.identity import Workspace, WorkspaceMember
 from tests.auth_helpers import DEFAULT_USER_ID
 from tests.conftest import make_settings
 from tests.knowledge.conftest import Harness, build_harness
@@ -143,3 +144,56 @@ def test_global_daily_ai_cap(tmp_path: Path) -> None:
         capped = _ask(h)
         assert capped.status_code == 503
         assert capped.json()["error"]["code"] == "ai_capacity_reached"
+
+
+def test_no_document_content_mode_is_always_retrieval_only(tmp_path: Path) -> None:
+    """LLM_DOCUMENT_CONTENT_ALLOWED=false (e.g. a free Gemini tier): consent cannot be turned on,
+    a consent stored earlier is ignored, answers never call the model, policy content is refused,
+    and plain schema planning still works."""
+    settings = _settings(
+        tmp_path, llm_document_content_allowed=False, llm_provider_label="Google Gemini"
+    )
+    for h in build_harness(settings):
+
+        async def stale_consent() -> None:
+            async with h.engine.begin() as conn:
+                now = datetime.now(UTC)
+                await conn.execute(update(Workspace).values(external_ai_consent_at=now))
+
+        h.run(stale_consent())
+        state = h.client.get(f"{API}/workspace/ai-consent").json()
+        assert state["consent_available"] is False
+        assert state["enabled"] is False
+        assert state["consented_at"] is None
+        assert state["can_change"] is False
+        refused = _consent(h, True)
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "consent_unavailable"
+
+        h.upload("policy.md", POLICY_MD)
+        answer = _ask(h).json()
+        assert answer["status"] == "retrieval_only"
+        assert answer["citations"]
+
+        ds = h.client.post(f"{API}/datasets", files={"file": ("tx.csv", CSV, "text/csv")}).json()
+        for body in (
+            {"use_policies": True},
+            {"use_policies": False, "policy_notes": [{"title": "R", "text": "No negatives."}]},
+        ):
+            r = h.client.post(
+                f"{API}/pipelines/plan",
+                json={"dataset_id": ds["id"], "requirement": REQUIREMENT, **body},
+            )
+            assert r.status_code == 403
+            assert r.json()["error"]["code"] == "policy_content_not_allowed"
+        assert h.llm.requests == []
+
+        h.llm.queue(plan_json(policy_requirements=[]))
+        plain = h.client.post(
+            f"{API}/pipelines/plan",
+            json={"dataset_id": ds["id"], "requirement": REQUIREMENT, "use_policies": False},
+        )
+        assert plain.status_code in (200, 201), plain.text
+        [sent] = h.llm.requests
+        prompt = " ".join(m.content for m in sent.messages)
+        assert "<policy_sources>\n(none)\n</policy_sources>" in prompt

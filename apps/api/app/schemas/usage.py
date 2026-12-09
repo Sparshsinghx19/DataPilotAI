@@ -53,6 +53,11 @@ class ExternalAIConsentResponse(BaseModel):
     )
     provider_label: str | None
     llm_configured: bool
+    consent_available: bool = Field(
+        default=True,
+        description="False when the deployment never sends document content to its AI provider "
+        "(answers stay retrieval-only; consent cannot be turned on).",
+    )
     enabled: bool = Field(description="AI-generated answers and policy-aware planning are on.")
     consented_at: datetime | None
     can_change: bool

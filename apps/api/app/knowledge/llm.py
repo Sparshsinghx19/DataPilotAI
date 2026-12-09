@@ -1,4 +1,4 @@
-"""OpenAI-compatible chat-completions provider (Ollama, vLLM, LM Studio, hosted APIs).
+"""OpenAI-compatible chat-completions providers (Ollama, vLLM, LM Studio, Gemini, hosted APIs).
 
 Only this module talks to the LLM over HTTP; services depend on the ``LLMProvider`` protocol.
 Logs carry model, status, latency, token counts and retry attempts only: never prompts,
@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 RETRYABLE_STATUS = frozenset({502, 503, 504})
 HEALTH_CHECK_TIMEOUT_SECONDS = 5.0
 BACKOFF_BASE_SECONDS = 0.5
+# Gemini ``reasoning_effort`` used when a request turns thinking off.
+GEMINI_THINKING_OFF = "minimal"  # accepted by 2.5 and 3.x; "none" is refused by 3.x lite
 # Indirection so tests can replace the backoff sleep without touching the global asyncio.
 _sleep = asyncio.sleep
 
@@ -330,6 +332,62 @@ class OllamaProvider(OpenAICompatibleProvider):
             raise LLMError("llm_unavailable", "The language model is unavailable.")
 
 
+class GeminiProvider(OpenAICompatibleProvider):
+    """``LLMProvider`` over Google Gemini's OpenAI-compatible endpoint
+    (``{base_url}/chat/completions``, base URL
+    ``https://generativelanguage.googleapis.com/v1beta/openai``; Bearer API key).
+
+    Differences from the generic client: the thinking switch maps to ``reasoning_effort`` (Gemini
+    models think by default, and thinking tokens count against ``max_tokens``), and HTTP 500 is
+    retried once because Google documents it as transient. Gemini is always a third-party
+    service: what may be sent to it is decided by the callers (``ai_consent``), not here.
+    """
+
+    provider_name = "gemini"
+    retryable_status = frozenset({500, 502, 503, 504})
+
+    def __init__(self, *, think: bool | None = None, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._default_think = think
+
+    def _payload(self, request: ChatRequest) -> dict[str, Any]:
+        payload = super()._payload(request)
+        fmt = payload.get("response_format")
+        if isinstance(fmt, dict) and fmt.get("type") == "json_schema":
+            inner = fmt.get("json_schema") or {}
+            if isinstance(inner.get("schema"), dict):
+                payload["response_format"] = {
+                    **fmt,
+                    "json_schema": {**inner, "schema": gemini_schema(inner["schema"])},
+                }
+        think = request.think if request.think is not None else self._default_think
+        if think is not None:
+            payload["reasoning_effort"] = "low" if think else GEMINI_THINKING_OFF
+        return payload
+
+
+def gemini_schema(node: Any) -> Any:
+    """Rewrite a JSON schema into the subset Gemini's structured output honours.
+
+    Gemini ignores ``patternProperties``, so a map such as ``casts`` or ``mapping`` comes back
+    as ``{}``. Each one becomes ``additionalProperties`` with the same value schema (several
+    patterns: ``anyOf`` of their value schemas). Only the decoding grammar is loosened: the
+    reply is still validated with the full Pydantic model, key patterns included.
+    """
+    if isinstance(node, list):
+        return [gemini_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {key: gemini_schema(value) for key, value in node.items()}
+    patterns = out.pop("patternProperties", None)
+    if isinstance(patterns, dict) and patterns and "additionalProperties" not in node:
+        values = list(patterns.values())
+        out["additionalProperties"] = values[0] if len(values) == 1 else {"anyOf": values}
+    elif isinstance(patterns, dict) and patterns:
+        out["patternProperties"] = patterns  # explicit additionalProperties wins: keep as is
+    return out
+
+
 def create_llm_provider(settings: Settings) -> OpenAICompatibleProvider | None:
     """Build the configured provider, or None when no LLM is configured."""
     if settings.llm_base_url is None:
@@ -342,6 +400,15 @@ def create_llm_provider(settings: Settings) -> OpenAICompatibleProvider | None:
             timeout_seconds=settings.llm_timeout_seconds,
             max_retries=settings.llm_max_retries,
             context_tokens=settings.llm_context_tokens,
+            think=settings.llm_think,
+        )
+    if settings.llm_provider == "gemini":
+        return GeminiProvider(
+            base_url=settings.llm_base_url,
+            model=settings.llm_model,
+            api_key=settings.llm_api_key,
+            timeout_seconds=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries,
             think=settings.llm_think,
         )
     return OpenAICompatibleProvider(

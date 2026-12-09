@@ -1,7 +1,8 @@
 # Hosted deployment (M8)
 
 The public SaaS edition runs on free plans: Vercel (web), Render (API), Neon (PostgreSQL with
-pgvector), Upstash (Redis), Backblaze B2 (private object storage), Groq (LLM), Brevo (email),
+pgvector), Upstash (Redis), Backblaze B2 (private object storage), Google Gemini free tier (LLM,
+planning only), Brevo (email),
 Cloudflare Turnstile (bot protection) and UptimeRobot (monitoring). The same codebase still runs
 locally (Docker Compose, Ollama, Chroma) and on private infrastructure (M9): every hosted choice
 sits behind an existing Protocol or setting.
@@ -12,11 +13,11 @@ sits behind an existing Protocol or setting.
 Browser ──HTTPS──> Vercel (Next.js, sin1)
                      │  /api/v1/* → src/proxy.ts (same origin; first-party session cookie)
                      ▼
-                   Render web service (FastAPI, Singapore, free: 512 MB, sleeps after 15 min)
-                     ├── Neon PostgreSQL 17 + pgvector (TLS verify-full)  system of record + vectors
+                   Render web service (FastAPI, Ohio, free: 512 MB, sleeps after 15 min)
+                     ├── Neon PostgreSQL + pgvector, us-east-2 (TLS)       system of record + vectors
                      ├── Upstash Redis (TLS)                               rate limits, global caps
                      ├── Backblaze B2 (S3 API, private bucket, SSE)        uploads, artifacts
-                     ├── Groq (OpenAI-compatible)                          planning; answers on consent
+                     ├── Google Gemini (OpenAI-compatible)                 planning only, no document content
                      ├── Brevo                                             verification and reset email
                      └── Cloudflare Turnstile                              sign-up and recovery checks
 ```
@@ -38,8 +39,8 @@ those headers are discarded by the proxy.
 | Accounts, workspaces, isolation | Yes | API + PostgreSQL |
 | Datasets, profiling, intelligence | Yes (4 MB per file) | API; sized for 512 MB |
 | Documents, indexing, retrieval | Yes (4 MB per file) | ONNX embeddings in the API, pgvector |
-| AI answers (Knowledge Assistant) | Opt-in per workspace | Groq is external: consent gate (§5) |
-| Schema-only / dataset planning | Yes | Groq; no records ever sent |
+| AI answers (Knowledge Assistant) | **No**: retrieval-only | The free Gemini tier may use prompts; document content is never sent (§5) |
+| Schema-only / dataset planning | Yes, without policy documents/notes | Gemini; requirement and schema metadata only, no records |
 | Validation, compilation, packages | Yes | Deterministic; synthetic code runs need a sandbox (see below) |
 | Approvals | Yes | Recorded; execution itself is unavailable |
 | Managed execution | **No** (`EXECUTION_SANDBOX=disabled`) | Needs the Docker runner (`infra/runner`) with no network, read-only, cap-drop; Render free has no Docker and no worker process |
@@ -65,7 +66,7 @@ API (Render). Secrets are set in the Render dashboard/API, never committed.
 | `REDIS_HOST/PASSWORD`, `REDIS_SSL=true` | Upstash TCP endpoint | password |
 | `VECTOR_BACKEND=pgvector`, `EMBEDDING_BACKEND=onnx` | | |
 | `STORAGE_BACKEND=s3`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | B2 private bucket, bucket-scoped key | keys |
-| `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_EXTERNAL=true`, `LLM_PROVIDER_LABEL=Groq` | | key |
+| `LLM_PROVIDER=gemini`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_EXTERNAL=true`, `LLM_DOCUMENT_CONTENT_ALLOWED=false`, `LLM_PROVIDER_LABEL=Google Gemini` | | key |
 | `GLOBAL_AI_REQUESTS_PER_DAY` | below the provider's daily allowance | |
 | `REGISTRATION_ENABLED`, `REQUIRE_EMAIL_VERIFICATION=true`, `EMAIL_BACKEND=brevo`, `BREVO_API_KEY`, `EMAIL_FROM_ADDRESS` | | key |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | | secret key |
@@ -91,22 +92,35 @@ placeholders; the process sandbox is not used; an external LLM has a global dail
 email is not used; and **public registration is enabled only with** email verification, a real
 email backend, Turnstile and global daily sign-up and email caps.
 
-## 5. Privacy: external AI consent
+## 5. Privacy: external AI provider (Google Gemini free tier)
 
-With `LLM_EXTERNAL=true` (Groq), a workspace is **retrieval-only** until an owner or admin turns
-on AI answers (Account → AI processing). The server enforces this on every request:
+Groq authentication could not be made to work, so the hosted edition uses Google Gemini's free
+tier through its OpenAI-compatible endpoint (`LLM_PROVIDER=gemini`, `app/knowledge/llm.py::
+GeminiProvider`). Google may use free-tier prompts and responses to improve its products, so the
+deployment sets `LLM_DOCUMENT_CONTENT_ALLOWED=false`. The server enforces this on every request:
 
-- Off: Knowledge Assistant answers list the matching passages with citations and call no model
-  (`status: "retrieval_only"`). Planning that asks for policy documents or includes policy notes
-  is refused (`external_ai_consent_required`); planning without them sends only the requirement
-  and column names/types.
-- On: the question and the few best-matching passages (bounded by `RAG_MAX_CONTEXT_CHARS`) are
-  sent; policy excerpts are redacted for credentials first.
-- Never: dataset records, sample values or whole documents. Embeddings are computed inside the API
-  (ONNX), not by a provider.
-- Revoking applies to the next request. Groq's data handling: enable Zero Data Retention in the
-  Groq console (organisation Data Controls) where offered; otherwise Groq's standard retention
-  applies. DataPilot cannot verify a provider's retention.
+- Knowledge Assistant: always **retrieval-only** (matching passages with citations, no model
+  call, `status: "retrieval_only"`). Consent cannot be turned on (409 `consent_unavailable`) and
+  a consent stored earlier is ignored.
+- Planning that asks for policy documents or includes policy notes is refused
+  (403 `policy_content_not_allowed`). Planning without them sends the requirement text, the
+  clarification answers and schema metadata (column names, types, null %, distinct counts;
+  for schema-only sources, declared numeric/date ranges). Credential-shaped text is rejected
+  before any call (`app/pipelines/privacy.py`). Users should not type personal or confidential
+  data into requirements; the context preview (`POST /pipelines/context-preview`) shows exactly
+  what is sent.
+- Never: dataset records, sample values, document excerpts or whole documents. Embeddings are
+  computed inside the API (ONNX), not by a provider.
+
+AI answers return when a privacy-preserving provider is configured (a paid tier with no training
+use, or a private model, M9): set `LLM_DOCUMENT_CONTENT_ALLOWED=true`; the per-workspace consent
+gate then applies as before.
+
+Gemini specifics: thinking off maps to `reasoning_effort: "minimal"` (accepted by 2.5 and 3.x
+models; `"none"` is refused by 3.x lite). Gemini ignores JSON-schema `patternProperties`, which
+emptied the `casts`/`mapping` maps; the provider rewrites them to `additionalProperties` in the
+decoding grammar only, and the reply is still validated against the full Pydantic model.
+Model selection and evaluation results: §7.
 
 ## 6. Procedures
 
@@ -143,3 +157,20 @@ Troubleshooting:
 
 See the M8 section of `docs/implementation-roadmap.md` for the current resource inventory and
 measured performance. Free plans can change their terms; re-check them before relying on them.
+
+### Gemini model selection (2026-12-08)
+
+Measured with `uv run python -m evals.pipeline_planning --pause 10` (synthetic schemas and
+policies only; nothing private), thinking off, after the `patternProperties` fix:
+
+| Model | Tuned (16) | Holdout (8) | Structural validity | Semantic | False approvals |
+|---|---|---|---|---|---|
+| `gemini-3.5-flash-lite` (chosen) | 14/16 | 6/8 | 1.0 | 1.0 | 0 |
+| `gemini-2.5-flash` | 12/16 | not re-run | 1.0 | 0.889 | 0 |
+
+Misses for the chosen model: 503 "high demand" from Google (3 cases, after 3 retries) and one
+case where the model asked a clarifying question instead of planning. Before the fix, every
+`cast_types`/`rename_columns` plan failed with empty maps. `gemini-2.5-flash-lite` is no longer
+offered to new keys. Free-tier per-minute limits are low: `GLOBAL_AI_REQUESTS_PER_DAY=200` stays
+under the daily allowance, and a 429 is reported as `llm_rate_limited`, never retried silently.
+

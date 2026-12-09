@@ -13,7 +13,13 @@ import pytest
 from pydantic import SecretStr
 
 from app.knowledge import llm as llm_module
-from app.knowledge.llm import OllamaProvider, OpenAICompatibleProvider, create_llm_provider
+from app.knowledge.llm import (
+    GeminiProvider,
+    OllamaProvider,
+    OpenAICompatibleProvider,
+    create_llm_provider,
+    gemini_schema,
+)
 from app.knowledge.types import ChatMessage, ChatRequest, LLMError
 from app.services.usage import provider_name
 from tests.conftest import make_settings
@@ -451,3 +457,155 @@ def test_ollama_runner_crash_without_retries_fails_cleanly() -> None:
     with pytest.raises(LLMError) as excinfo:
         complete(provider)
     assert excinfo.value.code == "llm_unavailable"
+
+
+# ---------------------------------------------------------------------------- Gemini
+
+
+GEMINI_BASE = "https://gemini.test/v1beta/openai"
+
+
+def make_gemini(handler: Handler, *, think: bool | None = None) -> GeminiProvider:
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    return GeminiProvider(
+        base_url=GEMINI_BASE,
+        model="gemini-test",
+        api_key=SecretStr("gemini-secret-key"),
+        timeout_seconds=10,
+        max_retries=1,
+        think=think,
+        client=client,
+    )
+
+
+@pytest.mark.parametrize(
+    ("default", "per_request", "expected"),
+    [
+        (None, None, None),
+        (None, False, "minimal"),
+        (None, True, "low"),
+        (False, None, "minimal"),
+        (True, False, "minimal"),
+    ],
+)
+def test_gemini_payload_maps_thinking_to_reasoning_effort(
+    default: bool | None, per_request: bool | None, expected: str | None
+) -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json=ok_body('{"ok": true}'))
+
+    provider = make_gemini(handler, think=default)
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    fmt = {"type": "json_schema", "json_schema": {"name": "x", "schema": schema}}
+    request = ChatRequest(
+        messages=[ChatMessage(role="user", content="hi")],
+        temperature=0.0,
+        max_tokens=2048,
+        response_format=fmt,
+        think=per_request,
+    )
+    result = run(provider, lambda: provider.complete(request))
+    [sent] = seen
+    assert sent.url.path == "/v1beta/openai/chat/completions"
+    assert sent.headers["authorization"] == "Bearer gemini-secret-key"
+    payload = json.loads(sent.content)
+    assert payload.get("reasoning_effort") == expected
+    assert payload["response_format"] == fmt
+    assert payload["max_tokens"] == 2048
+    assert result.content == '{"ok": true}'
+    assert provider_name(provider) == "gemini"
+
+
+def test_gemini_internal_error_is_retried_once(no_sleep: list[float]) -> None:
+    statuses = iter([500, 200])
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        status = next(statuses)
+        return httpx2.Response(status, json=ok_body() if status == 200 else {"error": "x"})
+
+    provider = make_gemini(handler)
+    assert run(provider, lambda: provider.complete(REQUEST)).content == "Answer [S1]"
+    assert no_sleep == [0.5]
+
+
+def test_gemini_rejected_key_never_leaks(caplog: pytest.LogCaptureFixture) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(401, json={"error": {"message": "API key gemini-secret-key bad"}})
+
+    provider = make_gemini(handler)
+    with caplog.at_level(logging.DEBUG), pytest.raises(LLMError) as info:
+        run(provider, lambda: provider.complete(REQUEST))
+    assert info.value.code == "llm_auth_failed"
+    assert "gemini-secret-key" not in str(info.value)
+    assert "gemini-secret-key" not in caplog.text
+    assert PROMPT_SECRET not in caplog.text
+
+
+def test_create_gemini_provider_requires_external() -> None:
+    provider = create_llm_provider(
+        make_settings(
+            llm_base_url=GEMINI_BASE,
+            llm_provider="gemini",
+            llm_external=True,
+            llm_model="gemini-test",
+            llm_think=False,
+        )
+    )
+    assert isinstance(provider, GeminiProvider)
+    asyncio.run(provider.aclose())
+    with pytest.raises(ValueError, match="LLM_EXTERNAL=true"):
+        make_settings(llm_base_url=GEMINI_BASE, llm_provider="gemini", llm_external=False)
+
+
+def test_gemini_schema_turns_pattern_maps_into_additional_properties() -> None:
+    value = {"type": "string", "enum": ["date", "integer"]}
+    schema = {
+        "type": "object",
+        "properties": {
+            "casts": {"type": "object", "minProperties": 1, "patternProperties": {"^a$": value}},
+            "multi": {
+                "type": "object",
+                "patternProperties": {"^a$": value, "^b$": {"type": "integer"}},
+            },
+            "explicit": {
+                "type": "object",
+                "additionalProperties": False,
+                "patternProperties": {"^a$": value},
+            },
+        },
+        "$defs": {"Inner": {"type": "object", "patternProperties": {"^x$": {"type": "string"}}}},
+    }
+    out = gemini_schema(schema)
+    casts = out["properties"]["casts"]
+    assert casts == {"type": "object", "minProperties": 1, "additionalProperties": value}
+    assert out["properties"]["multi"]["additionalProperties"] == {
+        "anyOf": [value, {"type": "integer"}]
+    }
+    assert "patternProperties" in out["properties"]["explicit"]
+    assert out["$defs"]["Inner"]["additionalProperties"] == {"type": "string"}
+    assert "patternProperties" in schema["properties"]["casts"]  # input not mutated
+
+
+def test_gemini_payload_uses_gemini_schema_dialect() -> None:
+    from app.pipelines.prompts import response_format
+
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(json.loads(request.content))
+        return httpx2.Response(200, json=ok_body("{}"))
+
+    provider = make_gemini(handler)
+    request = ChatRequest(
+        messages=[ChatMessage(role="user", content="plan")],
+        temperature=0.0,
+        max_tokens=256,
+        response_format=response_format("json_schema"),
+    )
+    run(provider, lambda: provider.complete(request))
+    sent = json.dumps(seen[0]["response_format"])
+    assert "patternProperties" not in sent
+    assert seen[0]["response_format"]["json_schema"]["name"] == "pipeline_plan"

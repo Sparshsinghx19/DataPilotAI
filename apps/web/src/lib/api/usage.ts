@@ -53,6 +53,8 @@ export interface ExternalAIConsent {
   external_provider: boolean;
   provider_label: string | null;
   llm_configured: boolean;
+  /** False: document content is never sent to the provider; answers stay retrieval-only. */
+  consent_available: boolean;
   /** AI-generated answers and policy-aware planning are on. */
   enabled: boolean;
   consented_at: string | null;

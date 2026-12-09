@@ -131,11 +131,14 @@ class Settings(BaseSettings):
         description="e.g. http://localhost:11434/v1 (Ollama) or a hosted OpenAI-compatible URL. "
         "Unset disables answer generation (retrieval still works).",
     )
-    llm_provider: Literal["openai_compatible", "ollama"] = Field(
+    llm_provider: Literal["openai_compatible", "ollama", "gemini"] = Field(
         default="openai_compatible",
         description="openai_compatible: POST {LLM_BASE_URL}/chat/completions (any vendor). "
         "ollama: Ollama's native /api/chat (JSON-schema format, think switch, num_ctx); "
-        "LLM_BASE_URL is then the server root, e.g. http://127.0.0.1:11434.",
+        "LLM_BASE_URL is then the server root, e.g. http://127.0.0.1:11434. "
+        "gemini: Google's OpenAI-compatible endpoint "
+        "(https://generativelanguage.googleapis.com/v1beta/openai) with the thinking switch "
+        "mapped to reasoning_effort; always external (LLM_EXTERNAL=true required).",
     )
     llm_context_tokens: int = Field(
         default=8192, ge=1024, le=262_144, description="Context window (Ollama num_ctx)."
@@ -153,15 +156,22 @@ class Settings(BaseSettings):
     llm_max_tokens: int = Field(default=800, ge=16, le=8192)
     llm_external: bool = Field(
         default=False,
-        description="The LLM endpoint is operated by a third party (e.g. Groq). Document "
+        description="The LLM endpoint is operated by a third party (e.g. Gemini). Document "
         "excerpts and policy notes are then sent only for workspaces that opted in "
         "(external AI consent); without consent, answers are retrieval-only. Local or private "
         "endpoints (Ollama, self-hosted) leave this false.",
     )
+    llm_document_content_allowed: bool = Field(
+        default=True,
+        description="False: document excerpts and policy notes are never sent to the LLM, and "
+        "external AI consent cannot be turned on. Knowledge answers stay retrieval-only and "
+        "planning runs without policy content. Use for providers whose terms allow using "
+        "prompts for their own purposes (e.g. free tiers).",
+    )
     llm_provider_label: str = Field(
         default="the configured AI provider",
         max_length=80,
-        description="Provider name shown in the consent disclosure, e.g. Groq.",
+        description="Provider name shown in the consent disclosure, e.g. Google Gemini.",
     )
     global_ai_requests_per_day: int = Field(
         default=0, ge=0, description="Deployment-wide LLM calls per UTC day; 0 = unlimited."
@@ -482,6 +492,8 @@ class Settings(BaseSettings):
             self.brevo_api_key is None or not self.email_from_address
         ):
             raise ValueError("EMAIL_BACKEND=brevo requires BREVO_API_KEY and EMAIL_FROM_ADDRESS")
+        if self.llm_provider == "gemini" and not self.llm_external:
+            raise ValueError("LLM_PROVIDER=gemini is a third-party service: set LLM_EXTERNAL=true")
         if self.require_email_verification and self.email_backend == "none":
             raise ValueError("REQUIRE_EMAIL_VERIFICATION needs an EMAIL_BACKEND")
         if (self.turnstile_site_key is None) != (self.turnstile_secret_key is None):
